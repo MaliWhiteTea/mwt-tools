@@ -9,8 +9,17 @@ use tauri::{AppHandle, Emitter, State};
 
 use crate::ffmpeg::{command, find_tool};
 
-pub const MIN_SPEED: f64 = 0.25;
-pub const MAX_SPEED: f64 = 4.0;
+/// Lowest supported speed. There is no upper limit; only a sanity cap so the
+/// output never ends up with zero frames.
+pub const MIN_SPEED: f64 = 0.01;
+pub const MAX_SPEED: f64 = 10_000.0;
+
+fn sanitize_speed(speed: f64) -> Result<f64, String> {
+    if !speed.is_finite() || speed <= 0.0 {
+        return Err("Geçersiz hız değeri.".into());
+    }
+    Ok(speed.clamp(MIN_SPEED, MAX_SPEED))
+}
 
 #[derive(Default)]
 pub struct ExportState {
@@ -74,7 +83,8 @@ struct Progress {
     seconds: f64,
 }
 
-/// `atempo` works best between 0.5 and 2.0, so chain several for larger changes.
+/// `atempo` sounds best between 0.5 and 2.0, so chain several for larger changes
+/// (100x becomes 6 x 2.0 and a final 1.5625).
 fn atempo_chain(speed: f64) -> String {
     let mut parts = Vec::new();
     let mut s = speed;
@@ -90,8 +100,7 @@ fn atempo_chain(speed: f64) -> String {
     parts.join(",")
 }
 
-pub fn build_args(o: &ExportOptions) -> Vec<String> {
-    let speed = o.speed.clamp(MIN_SPEED, MAX_SPEED);
+pub fn build_args(o: &ExportOptions, speed: f64) -> Vec<String> {
     let mut a: Vec<String> = vec![
         "-y".into(),
         "-hide_banner".into(),
@@ -140,6 +149,7 @@ pub async fn export_video(
     if options.input == options.output {
         return Err("Çıktı dosyası kaynak dosyayla aynı olamaz.".into());
     }
+    let speed = sanitize_speed(options.speed)?;
     let ffmpeg = find_tool("ffmpeg").ok_or("FFmpeg bulunamadı. Lütfen FFmpeg kurun.")?;
     let child_slot = state.child.clone();
     let cancelled = state.cancelled.clone();
@@ -147,7 +157,7 @@ pub async fn export_video(
 
     tauri::async_runtime::spawn_blocking(move || {
         let mut child = command(&ffmpeg)
-            .args(build_args(&options))
+            .args(build_args(&options, speed))
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -172,7 +182,7 @@ pub async fn export_video(
 
         let out_duration = options
             .duration
-            .map(|d| d / options.speed.clamp(MIN_SPEED, MAX_SPEED));
+            .map(|d| d / speed);
         for line in BufReader::new(stdout).lines().map_while(Result::ok) {
             if let Some(v) = line.strip_prefix("out_time_us=") {
                 if let Ok(us) = v.trim().parse::<f64>() {
@@ -225,6 +235,10 @@ mod tests {
         assert_eq!(atempo_chain(4.0), "atempo=2.0,atempo=2.000000");
         assert_eq!(atempo_chain(0.25), "atempo=0.5,atempo=0.500000");
         assert_eq!(atempo_chain(3.0), "atempo=2.0,atempo=1.500000");
+        assert_eq!(atempo_chain(100.0).matches("atempo=2.0,").count(), 6);
+        assert!(sanitize_speed(0.0).is_err());
+        assert!(sanitize_speed(f64::NAN).is_err());
+        assert_eq!(sanitize_speed(250.0), Ok(250.0));
     }
 }
 
@@ -249,7 +263,7 @@ mod ffmpeg_tests {
             .success();
         assert!(ok);
 
-        for (speed, mute) in [(2.0, false), (0.25, true), (4.0, false)] {
+        for (speed, mute) in [(2.0, false), (0.25, true), (4.0, false), (8.0, false)] {
             let output = dir.join(format!("out_{speed}_{mute}.mp4"));
             let opts = ExportOptions {
                 input: input.to_string_lossy().into(),
@@ -259,7 +273,7 @@ mod ffmpeg_tests {
                 duration: Some(4.0),
                 has_audio: true,
             };
-            let status = command(&ffmpeg).args(build_args(&opts)).output().unwrap();
+            let status = command(&ffmpeg).args(build_args(&opts, speed)).output().unwrap();
             assert!(status.status.success(), "{}", String::from_utf8_lossy(&status.stderr));
             let info = probe(&opts.output).unwrap();
             let expected = 4.0 / speed;
@@ -267,5 +281,37 @@ mod ffmpeg_tests {
             assert!((got - expected).abs() < 0.3, "speed {speed}: got {got}, want {expected}");
             assert_eq!(info.has_audio, !mute);
         }
+    }
+
+    /// 100x on a 60 s clip must give a ~0.6 s file with audio.
+    #[test]
+    fn export_at_100x() {
+        let Some(ffmpeg) = find_tool("ffmpeg") else { return };
+        let dir = std::env::temp_dir().join("mwt-tools-test-100x");
+        std::fs::create_dir_all(&dir).unwrap();
+        let input = dir.join("in.mp4");
+        assert!(command(&ffmpeg)
+            .args(["-y", "-v", "error", "-f", "lavfi", "-i", "testsrc=size=320x240:rate=30:duration=60",
+                   "-f", "lavfi", "-i", "sine=frequency=440:duration=60", "-shortest",
+                   "-c:v", "libx264", "-c:a", "aac"])
+            .arg(&input)
+            .status()
+            .unwrap()
+            .success());
+        let output = dir.join("out_100x.mp4");
+        let opts = ExportOptions {
+            input: input.to_string_lossy().into(),
+            output: output.to_string_lossy().into(),
+            speed: 100.0,
+            mute: false,
+            duration: Some(60.0),
+            has_audio: true,
+        };
+        let out = command(&ffmpeg).args(build_args(&opts, 100.0)).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let info = probe(&opts.output).unwrap();
+        let got = info.duration.unwrap();
+        assert!((got - 0.6).abs() < 0.3, "got {got}");
+        assert!(info.has_audio);
     }
 }

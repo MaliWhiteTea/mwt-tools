@@ -1,8 +1,15 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, UnlistenFn } from "@tauri-apps/api/event";
 
-export const MIN_SPEED = 0.25;
-export const MAX_SPEED = 4;
+/** Lowest speed the backend accepts. There is no practical upper limit. */
+export const MIN_SPEED = 0.01;
+export const MAX_SPEED = 10000;
+/** Range the slider covers (logarithmic). Larger values go in the number box. */
+export const SLIDER_MIN = 0.1;
+export const SLIDER_MAX = 100;
+/** Browsers only play back between these rates; the export has no such limit. */
+export const PREVIEW_MIN = 0.0625;
+export const PREVIEW_MAX = 16;
 
 export interface VideoInfo {
   duration: number | null;

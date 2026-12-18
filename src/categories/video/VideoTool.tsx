@@ -11,13 +11,19 @@ import {
   MAX_SPEED,
   MIN_SPEED,
   onExportProgress,
+  PREVIEW_MAX,
+  PREVIEW_MIN,
+  SLIDER_MAX,
+  SLIDER_MIN,
   probeVideo,
   VideoInfo,
 } from "./api";
 import "./video.css";
 
 const VIDEO_EXTENSIONS = ["mp4", "mkv", "mov", "webm", "avi", "m4v", "flv", "wmv", "mpg", "mpeg"];
-const PRESETS = [0.25, 0.5, 1, 1.5, 2, 3, 4];
+const PRESETS = [0.25, 0.5, 1, 1.5, 2, 4, 8, 16, 50, 100];
+
+const previewRate = (s: number) => Math.min(PREVIEW_MAX, Math.max(PREVIEW_MIN, s));
 
 /** Works with both "/" (Linux, macOS) and "\" (Windows) separators. */
 function splitPath(path: string) {
@@ -30,6 +36,7 @@ function splitPath(path: string) {
 
 function formatTime(sec: number | null | undefined) {
   if (sec == null || !isFinite(sec)) return "–";
+  if (sec < 10) return `${sec.toFixed(sec < 1 ? 2 : 1)} sn`;
   const s = Math.round(sec);
   const h = Math.floor(s / 3600);
   const m = Math.floor((s % 3600) / 60);
@@ -55,7 +62,14 @@ export function VideoTool() {
   const [speed, setSpeed] = useState(1);
   const [muted, setMuted] = useState(false);
   const [exp, setExp] = useState<ExportState>({ kind: "idle" });
+  const [speedText, setSpeedText] = useState("1");
   const videoRef = useRef<HTMLVideoElement>(null);
+
+  function applySpeed(s: number) {
+    const v = Math.min(MAX_SPEED, Math.max(MIN_SPEED, Number(s.toFixed(2))));
+    setSpeed(v);
+    setSpeedText(String(v));
+  }
 
   useEffect(() => {
     ffmpegStatus().then(setFfmpeg).catch(() => setFfmpeg({ available: false, path: null, version: null }));
@@ -71,7 +85,7 @@ export function VideoTool() {
   useEffect(() => {
     const v = videoRef.current;
     if (!v) return;
-    v.playbackRate = speed;
+    v.playbackRate = previewRate(speed);
     v.preservesPitch = true;
   }, [speed, path]);
 
@@ -174,13 +188,14 @@ export function VideoTool() {
                   src={convertFileSrc(path)}
                   controls
                   onLoadedMetadata={(e) => {
-                    e.currentTarget.playbackRate = speed;
+                    e.currentTarget.playbackRate = previewRate(speed);
                     e.currentTarget.muted = muted;
                   }}
                   onRateChange={(e) => {
                     // The built-in controls can change the rate; mirror it in the slider.
+                    // Ignore the clamped rate we set ourselves for very high/low speeds.
                     const r = e.currentTarget.playbackRate;
-                    if (r >= MIN_SPEED && r <= MAX_SPEED && r !== speed) setSpeed(r);
+                    if (r !== previewRate(speed)) applySpeed(r);
                   }}
                   onVolumeChange={(e) => setMuted(e.currentTarget.muted)}
                   onError={() => setPreviewError(true)}
@@ -210,32 +225,64 @@ export function VideoTool() {
             <div className="control">
               <div className="control-head">
                 <span className="label">Hız</span>
-                <span className="value">{formatSpeed(speed)}</span>
+                <label className="speed-input">
+                  <input
+                    type="number"
+                    min={MIN_SPEED}
+                    step="any"
+                    value={speedText}
+                    disabled={running}
+                    onChange={(e) => {
+                      setSpeedText(e.target.value);
+                      const n = Number(e.target.value);
+                      if (isFinite(n) && n >= MIN_SPEED && n <= MAX_SPEED) setSpeed(n);
+                    }}
+                    onBlur={() => setSpeedText(String(speed))}
+                  />
+                  <span>x</span>
+                </label>
               </div>
               <input
                 type="range"
-                min={MIN_SPEED}
-                max={MAX_SPEED}
-                step={0.05}
-                value={speed}
+                min={Math.log10(SLIDER_MIN)}
+                max={Math.log10(SLIDER_MAX)}
+                step={0.005}
+                value={Math.log10(Math.min(SLIDER_MAX, Math.max(SLIDER_MIN, speed)))}
                 disabled={running}
-                onChange={(e) => setSpeed(Number(e.target.value))}
+                onChange={(e) => {
+                  const s = 10 ** Number(e.target.value);
+                  // Snap to round values so 1x, 2x, 10x are easy to hit.
+                  applySpeed(s < 2 ? Math.round(s * 20) / 20 : s < 10 ? Math.round(s * 4) / 4 : Math.round(s));
+                }}
               />
+              <div className="scale muted">
+                <span>0.1x</span>
+                <span>1x</span>
+                <span>10x</span>
+                <span>100x</span>
+              </div>
               <div className="presets">
                 {PRESETS.map((p) => (
                   <button
                     key={p}
                     className={p === speed ? "active" : ""}
                     disabled={running}
-                    onClick={() => setSpeed(p)}
+                    onClick={() => applySpeed(p)}
                   >
                     {formatSpeed(p)}
                   </button>
                 ))}
               </div>
               <p className="hint muted">
-                Yeni süre: <strong>{formatTime(newDuration)}</strong>. Ses perdesi korunur.
+                Yeni süre: <strong>{formatTime(newDuration)}</strong>. Ses perdesi korunur. Kutucuğa
+                100x, 500x gibi istediğin değeri yazabilirsin.
               </p>
+              {previewRate(speed) !== speed && (
+                <p className="hint warn">
+                  Önizleme en fazla {formatSpeed(previewRate(speed))} oynatabilir. Kaydedilen dosya{" "}
+                  {formatSpeed(speed)} olur.
+                </p>
+              )}
             </div>
 
             <div className="control">
