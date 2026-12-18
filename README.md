@@ -79,6 +79,14 @@ npm install
 npm run tauri dev
 ```
 
+### Bilgisayarına kurma (masaüstü kısayoluyla)
+
+```bash
+./scripts/install-linux.sh
+```
+
+Uygulamayı derler, `~/.local/share/mwt-tools` içine kurar, uygulama menüsüne ve masaüstüne kısayol ekler. Güncellemek için aynı komutu tekrar çalıştır.
+
 ### Kurulum paketi oluşturma
 
 ```bash
