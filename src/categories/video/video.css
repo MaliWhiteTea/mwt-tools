@@ -42,8 +42,24 @@
 .control { display: flex; flex-direction: column; gap: var(--space-2); }
 .control-head { display: flex; align-items: center; justify-content: space-between; }
 .label { font-weight: 600; }
-.value { font-family: var(--font-mono); font-size: 18px; color: var(--accent); }
 .hint { margin: 0; font-size: 13px; }
+.hint.warn { color: var(--accent); }
+
+.speed-input { display: flex; align-items: center; gap: var(--space-1); font-family: var(--font-mono); color: var(--accent); font-size: 18px; }
+.speed-input input {
+  width: 90px;
+  font: inherit;
+  color: inherit;
+  text-align: right;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 2px var(--space-2);
+  user-select: text;
+}
+.speed-input input:focus { border-color: var(--accent); outline: none; }
+
+.scale { display: flex; justify-content: space-between; font-size: 11px; margin-top: -4px; }
 
 .presets { display: flex; flex-wrap: wrap; gap: var(--space-1); }
 .presets button { padding: 2px var(--space-2); font-size: 13px; }
