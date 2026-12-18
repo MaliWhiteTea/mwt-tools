@@ -1,0 +1,67 @@
+.video-tool { display: flex; flex-direction: column; gap: var(--space-4); height: 100%; }
+
+.notice code, .preview-error code { font-family: var(--font-mono); user-select: text; }
+
+.dropzone {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  min-height: 320px;
+  border-style: dashed;
+  text-align: center;
+}
+.dropzone h2 { margin: 0; }
+
+.video-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 300px;
+  gap: var(--space-4);
+  align-items: start;
+}
+
+.preview { display: flex; flex-direction: column; gap: var(--space-3); }
+.preview-header { display: flex; align-items: center; gap: var(--space-3); }
+.file-name { flex: 1; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.player {
+  background: #000;
+  border-radius: var(--radius-md);
+  overflow: hidden;
+  aspect-ratio: 16 / 9;
+  display: grid;
+  place-items: center;
+}
+.player video { width: 100%; height: 100%; object-fit: contain; }
+.preview-error { padding: var(--space-5); text-align: center; color: #e8eaef; }
+
+.meta { display: flex; flex-wrap: wrap; gap: var(--space-4); font-size: 14px; }
+
+.controls { display: flex; flex-direction: column; gap: var(--space-5); }
+.control { display: flex; flex-direction: column; gap: var(--space-2); }
+.control-head { display: flex; align-items: center; justify-content: space-between; }
+.label { font-weight: 600; }
+.value { font-family: var(--font-mono); font-size: 18px; color: var(--accent); }
+.hint { margin: 0; font-size: 13px; }
+
+.presets { display: flex; flex-wrap: wrap; gap: var(--space-1); }
+.presets button { padding: 2px var(--space-2); font-size: 13px; }
+.presets button.active { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+
+.toggle { display: flex; align-items: center; gap: var(--space-2); justify-content: center; }
+.toggle.off { color: var(--danger); }
+
+.export { border-top: 1px solid var(--border); padding-top: var(--space-4); }
+.export .primary { width: 100%; padding: var(--space-3); }
+.export p { margin: 0; font-size: 14px; }
+.export .path { font-family: var(--font-mono); font-size: 12px; word-break: break-all; user-select: text; }
+
+.progress { height: 8px; background: var(--surface-2); border-radius: 999px; overflow: hidden; }
+.progress .bar { height: 100%; background: var(--accent); transition: width 200ms linear; }
+.progress .bar.indeterminate { width: 30%; animation: slide 1.2s ease-in-out infinite; }
+@keyframes slide { from { transform: translateX(-100%); } to { transform: translateX(350%); } }
+
+@media (max-width: 900px) {
+  .video-layout { grid-template-columns: 1fr; }
+}
