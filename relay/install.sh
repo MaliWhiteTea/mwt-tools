@@ -13,6 +13,9 @@ VERSION=1.7.0
 SHA256=5bae9cb4a5cc08a727d2dc8cb1572908daf1311db60daff863b60cb021f53704
 DIR=/etc/mwt-relay
 SITE=/etc/nginx/sites-available/mwt-relay
+# nginx sends unknown names to the first site it reads. The "zz" keeps this one
+# last, so that the sites that were here before keep that role.
+ENABLED=/etc/nginx/sites-enabled/zz-mwt-relay
 WEBROOT=/var/www/mwt-relay
 
 fail() { echo "$*" >&2; exit 1; }
@@ -42,7 +45,7 @@ reload_nginx() {
   else
     cat "$work/nginx.log" >&2
     # Never leave the other sites with a configuration that cannot load.
-    rm -f /etc/nginx/sites-enabled/mwt-relay
+    rm -f "$ENABLED"
     fail "nginx did not accept the new site, so it was switched off again."
   fi
 }
@@ -60,7 +63,7 @@ mkdir -p "$WEBROOT"
 live=/etc/letsencrypt/live/$DOMAIN
 if [ ! -e "$live/fullchain.pem" ]; then
   http_site > "$SITE"
-  ln -sf "$SITE" /etc/nginx/sites-enabled/mwt-relay
+  ln -sf "$SITE" "$ENABLED"
   reload_nginx
   certbot certonly --webroot -w "$WEBROOT" -d "$DOMAIN" --non-interactive
 fi
@@ -78,7 +81,7 @@ chmod 755 "$hook"
 "$hook"
 
 # ---------------------------------------------------------------- service
-[ -s "$DIR/token" ] || (umask 077; openssl rand -hex 32 > "$DIR/token")
+[ -s "$DIR/token" ] || (umask 077; openssl rand -hex 16 > "$DIR/token")
 cat > "$work/config.toml" <<CONFIG
 # Only nginx talks to these two.
 http_bind_addr = "127.0.0.1:3340"
@@ -151,7 +154,7 @@ server {
 }
 NGINX
 } > "$SITE"
-ln -sf "$SITE" /etc/nginx/sites-enabled/mwt-relay
+ln -sf "$SITE" "$ENABLED"
 reload_nginx
 ufw allow 7842/udp comment "MWT Tools relay" >/dev/null
 

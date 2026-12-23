@@ -87,7 +87,6 @@ struct Start {
 enum Call {
     Status,
     Network,
-    Invite { text: String },
     PairMessage { text: String },
     Pair { text: String, finger_key: Vec<u8>, signature: Vec<u8> },
     Unpair { id: EndpointId },
@@ -114,7 +113,6 @@ async fn run(call: Call) -> Result<Value, String> {
             "relay": link.relay_state(),
         })),
         Call::Network => Ok(link.network_changed().await.into()),
-        Call::Invite { text } => Ok(json!({ "name": parse_invite(&text)?.name })),
         Call::PairMessage { text } => {
             let invite = parse_invite(&text)?;
             json(serde_json::to_value(mwt_link::finger_challenge("pair", invite.id, link.id(), &invite.secret)))

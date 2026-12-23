@@ -155,7 +155,6 @@ object Link : Native.Callbacks {
 
     suspend fun ping(id: String) { call("ping", "id" to id) }
     suspend fun unpair(id: String) { call("unpair", "id" to id) }
-    suspend fun inviteName(text: String) = (call("invite", "text" to text) as JSONObject).getString("name")!!
     suspend fun pairMessage(text: String) = (call("pairMessage", "text" to text) as JSONArray).toBytes()
     suspend fun pair(text: String, key: ByteArray, signature: ByteArray) {
         call("pair", "text" to text, "fingerKey" to bytes(key), "signature" to bytes(signature))

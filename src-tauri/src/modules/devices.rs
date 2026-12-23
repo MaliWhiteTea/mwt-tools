@@ -298,8 +298,8 @@ pub async fn devices_status(app: AppHandle) -> Result<Status, String> {
 #[tauri::command]
 pub async fn devices_invite(app: AppHandle) -> Result<String, String> {
     let text = link(&app).await?.invite()?;
-    let code = qrcode::QrCode::with_error_correction_level(text, qrcode::EcLevel::L).map_err(|e| e.to_string())?;
-    Ok(code.render::<qrcode::render::svg::Color>().min_dimensions(320, 320).build())
+    let code = qrcode::QrCode::with_error_correction_level(text, qrcode::EcLevel::M).map_err(|e| e.to_string())?;
+    Ok(code.render::<qrcode::render::svg::Color>().min_dimensions(400, 400).build())
 }
 
 #[tauri::command]

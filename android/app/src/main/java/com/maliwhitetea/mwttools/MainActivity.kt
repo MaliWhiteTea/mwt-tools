@@ -136,9 +136,8 @@ class MainActivity : ComponentActivity() {
     )
 
     private fun pair(text: String) = act {
-        val name = Link.inviteName(text)
         val toSign = Link.pairMessage(text)
-        val signature = signWithFinger(Keys.fingerSignatureForPairing(), "$name ile eşle", toSign)
+        val signature = signWithFinger(Keys.fingerSignatureForPairing(), "Bilgisayarla eşle", toSign)
         Link.pair(text, Keys.fingerPublic(), signature)
         if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED && Build.VERSION.SDK_INT >= 33) {
             askNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
