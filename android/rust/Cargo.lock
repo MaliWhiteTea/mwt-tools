@@ -1498,10 +1498,13 @@ version = "0.1.0"
 dependencies = [
  "data-encoding",
  "iroh",
+ "reqwest",
  "ring",
+ "rustls",
  "serde",
  "serde_json",
  "tokio",
+ "webpki-roots",
 ]
 
 [[package]]

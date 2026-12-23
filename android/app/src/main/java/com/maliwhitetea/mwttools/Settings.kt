@@ -18,11 +18,13 @@ data class Settings(
     val askAbove: Long,
     val theme: Theme,
     val notify: Boolean,
+    /** Install new versions of this app without being asked. */
+    val update: Boolean,
 ) {
     fun json(): JSONObject = JSONObject().put("name", name).put("inbox", inbox).put("askAbove", askAbove)
 
     companion object {
-        val current = MutableStateFlow(Settings("", "", 0, Theme.SYSTEM, true))
+        val current = MutableStateFlow(Settings("", "", 0, Theme.SYSTEM, true, true))
         const val MB = 1024L * 1024
         val LIMITS = listOf(0L to "Her zaman", 10 * MB to "10 MB", 50 * MB to "50 MB", 200 * MB to "200 MB", Long.MAX_VALUE to "Hiçbir zaman")
 
@@ -40,12 +42,14 @@ data class Settings(
                 askAbove = s.getLong("askAbove", 50 * MB),
                 theme = Theme.entries.find { it.name == s.getString("theme", null) } ?: Theme.SYSTEM,
                 notify = s.getBoolean("notify", true),
+                update = s.getBoolean("update", true),
             )
         }
 
         fun save(context: Context, new: Settings) {
             store(context).edit().putString("name", new.name).putString("inbox", new.inbox).putLong("askAbove", new.askAbove)
-                .putString("theme", new.theme.name).putBoolean("notify", new.notify).apply()
+                .putString("theme", new.theme.name).putBoolean("notify", new.notify)
+                .putBoolean("update", new.update).apply()
             current.value = new
             Link.settingsChanged()
         }

@@ -42,6 +42,8 @@ UNITS = HOME / ".config/systemd/user"
 SDK = Path(os.environ.get("ANDROID_HOME", HOME / "Android/Sdk"))
 REMOTE = "/var/www/mwt-updates"
 APK = "MWT-Tools.apk"
+# The names on the server.
+NAMES = {"linux-x86_64": "mwt-tools", "windows-x86_64": "mwt-tools.exe", "windows-setup": "MWT-Tools-setup.exe", "android-arm64": APK}
 
 # Runs on the server. It only touches its own folder, and the apps see the new
 # version only after every file has been checked.
@@ -257,7 +259,7 @@ def publish(ask):
 
     files = {}
     for platform, file in release["files"].items():
-        files[platform] = {"name": f"{version}/{file['name']}", "size": file["size"], "sha256": file["sha256"]}
+        files[platform] = {"name": f"{version}/{NAMES[platform]}", "size": file["size"], "sha256": file["sha256"]}
     files["android-arm64"] = {"name": f"{version}/{APK}", "size": len(apk), "sha256": sha256(apk)}
     signed = sign(KEYS / "update-key.pem", {"app": "mwt-tools", "version": version, "files": files})
     jobs = []

@@ -97,6 +97,24 @@ jobs:
           Start-Sleep 10
           if (Test-Path "$env:INSTALLED\adb.exe") { throw "adb.exe was left behind" }
 
+      # The program alone. Installed apps update themselves with this.
+      - uses: actions/upload-artifact@v7
+        with:
+          name: app-windows
+          path: src-tauri/target/release/mwt-tools.exe
+          if-no-files-found: error
+
+      - name: Let an installed app update itself, also to a broken version
+        timeout-minutes: 25
+        run: |
+          $env:MWT_UPDATE_KEY = python tests\update.py key test.pem
+          npm run tauri build -- --debug --no-bundle
+          if ($LASTEXITCODE) { exit 1 }
+          $setup = (Get-Item src-tauri\target\release\bundle\nsis\*-setup.exe).FullName
+          Start-Process $setup -ArgumentList "/S", "/D=$env:INSTALLED" -Wait
+          Copy-Item src-tauri\target\debug\mwt-tools.exe "$env:INSTALLED\mwt-tools.exe" -Force
+          python -u tests\update.py run test.pem "$env:INSTALLED\mwt-tools.exe"
+
       - uses: actions/upload-artifact@v7
         if: always()
         with:
@@ -104,9 +122,10 @@ jobs:
           path: |
             screenshots
             phone*.log
+
   linux:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -116,13 +135,26 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
-      - run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev ffmpeg
+      - run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev ffmpeg xvfb dbus-x11
       - run: npm ci
       - run: npm run build
       - run: cargo test
         working-directory: src-tauri
       - run: cargo test
         working-directory: link
+      - run: npm run tauri build -- --no-bundle
+      - uses: actions/upload-artifact@v7
+        with:
+          name: app-linux
+          path: src-tauri/target/release/mwt-tools
+          if-no-files-found: error
+      - name: Let an installed app update itself, also to a broken version
+        timeout-minutes: 20
+        run: |
+          export MWT_UPDATE_KEY=$(python3 tests/update.py key test.pem)
+          npm run tauri build -- --debug --no-bundle
+          strip src-tauri/target/debug/mwt-tools
+          xvfb-run -a dbus-run-session -- python3 -u tests/update.py run test.pem src-tauri/target/debug/mwt-tools
 
   android:
     runs-on: ubuntu-latest
@@ -138,7 +170,29 @@ jobs:
         with:
           workspaces: android/rust
       - run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;28.2.13676358" "platforms;android-36"
-      # Only checks that it builds. The signed app is built on the owner's
-      # computer, because the signing key never leaves it.
-      - run: ./gradlew :app:assembleDebug
+      # Not signed: the key never leaves the owner's computer.
+      - run: ./gradlew :app:assembleRelease
         working-directory: android
+      - uses: actions/upload-artifact@v7
+        with:
+          name: app-android
+          path: android/app/build/outputs/apk/release/app-release-unsigned.apk
+          if-no-files-found: error
+      - name: Open it on an emulator
+        timeout-minutes: 15
+        run: tests/android_start.sh android/app/build/outputs/apk/release/app-release-unsigned.apk
+
+  # Only exists when everything above passed. scripts/publish.py waits for it.
+  release:
+    needs: [windows, linux, android]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: built
+      - run: python3 scripts/release-json.py built | tee release.json
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release
+          path: release.json

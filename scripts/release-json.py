@@ -8,7 +8,7 @@ import json
 import sys
 from pathlib import Path
 
-ARTIFACTS = {"linux-x86_64": "app-linux", "windows-x86_64": "app-windows", "windows-setup": "app-windows-setup", "android-arm64": "app-android"}
+ARTIFACTS = {"linux-x86_64": "app-linux", "windows-x86_64": "app-windows", "windows-setup": "MWT-Tools-Windows", "android-arm64": "app-android"}
 
 files = {}
 for platform, artifact in ARTIFACTS.items():

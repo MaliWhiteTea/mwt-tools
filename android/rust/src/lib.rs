@@ -5,12 +5,14 @@ use std::fs::File;
 use std::net::IpAddr;
 use std::os::fd::FromRawFd;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
 use std::sync::{LazyLock, Mutex};
 
 use jni::objects::{GlobalRef, JClass, JIntArray, JLongArray, JObject, JObjectArray, JString, JValue};
 use jni::sys::{jboolean, jlong, jstring};
 use jni::{JNIEnv, JavaVM};
 use mwt_link::{Config, EndpointId, Entry, Event, Host, Kind, Link, OnConflict, Options, PORT, Place, Settings, Source, parse_invite};
+use mwt_link::update::{self, Update};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::runtime::Runtime;
@@ -20,6 +22,9 @@ static RUNTIME: LazyLock<Runtime> = LazyLock::new(|| {
     tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().expect("runtime")
 });
 static LINK: Mutex<Option<Link>> = Mutex::new(None);
+/// The newer version found last, and how much of it has been downloaded.
+static UPDATE: Mutex<Option<Update>> = Mutex::new(None);
+static UPDATE_DONE: AtomicU64 = AtomicU64::new(0);
 
 struct App {
     vm: JavaVM,
@@ -113,6 +118,9 @@ enum Call {
     Lock,
     Fetch { id: EndpointId, job: u64, items: Vec<Entry>, dest: PathBuf, allow_mobile: bool },
     Cancel { job: u64 },
+    UpdateCheck { current: String, dir: PathBuf },
+    UpdateDownload { dir: PathBuf },
+    UpdateProgress,
 }
 
 fn link() -> Result<Link, String> {
@@ -148,6 +156,21 @@ async fn run(call: Call) -> Result<Value, String> {
             json(serde_json::to_value(link.fetch(id, job, items, &dest, Options { on_conflict: OnConflict::KeepBoth, allow_mobile }).await?))
         }
         Call::Cancel { job } => Ok(link.cancel(job).into()),
+        Call::UpdateCheck { current, dir } => {
+            let relay = link.relay().ok_or("Güncellemeler ara sunucudan gelir. Bilgisayarda ara sunucu ayarlı değil.")?;
+            let found = update::check(&relay.url, &current).await?;
+            let answer = match &found {
+                Some(u) => json!({ "version": u.version, "size": u.size, "file": update::downloaded(u, &dir).await }),
+                None => Value::Null,
+            };
+            *UPDATE.lock().unwrap() = found;
+            Ok(answer)
+        }
+        Call::UpdateDownload { dir } => {
+            let update = UPDATE.lock().unwrap().clone().ok_or("Yeni sürüm yok.")?;
+            json(serde_json::to_value(update::download(&update, &dir, |done| UPDATE_DONE.store(done, SeqCst)).await?))
+        }
+        Call::UpdateProgress => Ok(UPDATE_DONE.load(SeqCst).into()),
     }
 }
 

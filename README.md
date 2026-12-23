@@ -31,6 +31,7 @@ Dosyaların yalnızca kendi cihazlarında kalır. Araçlar internetsiz çalış�
 - [Tasarımı değiştirmek](#tasarımı-değiştirmek)
 - [Windows sürümü](#windows-sürümü)
 - [Android uygulaması](#android-uygulaması)
+- [Güncellemeler](#güncellemeler)
 - [Yol haritası](#yol-haritası)
 
 ## Neler yapabilir?
@@ -148,7 +149,7 @@ npm run tauri dev
 ./scripts/install-linux.sh
 ```
 
-Uygulamayı derler, `~/.local/share/mwt-tools` içine kurar, uygulama menüsüne ve masaüstüne kısayol ekler. Güncellemek için aynı komutu tekrar çalıştır.
+Uygulamayı derler, `~/.local/share/mwt-tools` içine kurar, uygulama menüsüne ve masaüstüne kısayol ekler. Sonrasında uygulama [kendini günceller](#güncellemeler).
 
 ### Kurulum paketi oluşturma
 
@@ -244,14 +245,15 @@ mwt-tools/
 ├── link/                        Eşleme ve şifreli bağlantı (Rust, bilgisayar ve telefon ortak kullanır)
 ├── android/                     Android uygulaması (Kotlin) ve Rust köprüsü
 ├── relay/                       Ara sunucunun kurulum betiği
-├── scripts/                     Linux kurulumu, Windows araçlarını indirme
-├── tests/                       Sahte telefon ve Windows arayüz testi
+├── scripts/                     Linux kurulumu, Windows araçlarını indirme, sürüm yayınlama
+├── tests/                       Sahte telefon, Windows arayüz ve güncelleme testleri
 └── src-tauri/                   Backend (Rust)
     ├── windows/                 Windows kurulum dosyasının ayarları
     └── src/
         ├── lib.rs               Komutların kaydı
         ├── ffmpeg.rs            FFmpeg'i bulma ve çalıştırma
         ├── adb.rs               adb komutları ve dosya aktarım protokolü
+        ├── updates.rs           Kendini güncelleme ve eski sürüme dönme
         └── modules/
             ├── devices.rs       Cihazlarım: arka planda çalışma, simge, komutlar
             ├── phone.rs         Kabloyla: listeleme, kopyalama, yedekli silme
@@ -357,12 +359,44 @@ echo "sdk.dir=$HOME/Android/Sdk" > local.properties
 
 APK `android/app/build/outputs/apk/release/` içine yazılır. İmza anahtarı repoda değildir; `~/.config/mwt-tools-android/keystore.properties` dosyasından okunur (`storeFile`, `storePassword`, `keyAlias`). Bu dosya yoksa `assembleDebug` kullan.
 
+## Güncellemeler
+
+Kurulu uygulamalar yeni sürümü ara sunucudan bulur ve kendileri kurar. Bunun için **Cihazlarım**'da ara sunucu ayarlı olmalıdır.
+
+- **Bilgisayar:** Yeni sürüm pencere kapalıyken ve aktarım yokken kurulur. İlk ekranı açılmazsa eski sürüm kendiliğinden geri gelir ve o sürüm bir daha denenmez. Ana ekranın altından elle denetleyebilir, önceki sürüme dönebilir ya da bunu kapatabilirsin.
+- **Telefon:** **Ayarlar › Kendiliğinden güncelle**. Android eski sürüme dönmeye izin vermez; sorunlu bir sürüm, numarası daha yüksek bir düzeltmeyle değiştirilir.
+- **Mobil veri:** Denetleme birkaç KB harcar. İndirmeden önce sorulur.
+- Yalnızca geliştiricinin imzasını taşıyan sürümler kurulur. Sunucuyu ele geçiren biri sahte sürüm dağıtamaz.
+- Windows'ta yalnızca uygulamanın kendisi güncellenir. Birlikte gelen FFmpeg ve adb'yi yenilemek için kurulum dosyasını yeniden çalıştır.
+
+### Yeni sürüm yayınlamak
+
+```bash
+npm version minor --no-git-tag-version   # küçük düzeltmede: patch
+```
+
+Bu değişiklik `main`'e girince gerisi kendiliğinden olur:
+
+1. GitHub Actions üç uygulamayı derler ve dener: Windows ve Linux'ta güncelleme ve bozuk sürümden dönüş, Android'de sanal telefonda açılış.
+2. Testler geçtiyse geliştiricinin bilgisayarındaki `scripts/publish.py` sürümü imzalar ve sunucuya koyar. Büyük dosyalar GitHub'dan doğrudan sunucuya gider.
+3. Cihazlar birkaç saat içinde yeni sürümü bulur.
+
+Bir kez yapılacak kurulum:
+
+```bash
+openssl genpkey -algorithm ed25519 -out ~/.config/mwt-tools-android/update-key.pem   # genel yarısı link/src/update.rs içindedir
+./scripts/publish.py install    # her saat denetler; kaldırmak için: uninstall
+```
+
+Sunucu bilgisi `~/.config/mwt-tools/publish.json` dosyasında durur, repoya girmez. Hatalı bir sürümü dağıtmayı durdurmak için `./scripts/publish.py withdraw` çalıştır. `~/.config/mwt-tools-android` klasörünü yedekle: içindeki anahtarlar kaybolursa kurulu uygulamalar artık güncellenemez.
+
 ## Yol haritası
 
 - [x] Video: sınırsız hız değiştirme ve ses kapatma
 - [x] Telefon: USB ile dosya aktarımı (Linux ve Windows)
 - [x] Telefon: Wi-Fi ya da hotspot ile kablosuz bağlantı
 - [x] Android uygulaması: bir kez eşle, iki yönde dosya gönder, dosyalara göz at
+- [x] Kendini güncelleyen uygulamalar
 - [ ] Cihazlarım: pano ve bildirim paylaşımı
 - [ ] Video: kırpma, format dönüştürme, sıkıştırma
 - [ ] Yeni kategoriler (görsel, PDF, ses, not)

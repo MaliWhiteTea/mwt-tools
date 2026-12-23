@@ -46,6 +46,9 @@ object Link : Native.Callbacks {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val starting = Mutex()
     private var started = false
+    @Volatile private var active = 0
+    /** Is anything being copied, in either direction? */
+    val busy get() = active > 0 || transfer.value is Transfer.Running
 
     val computers = MutableStateFlow<List<Computer>?>(null)
     val transfer = MutableStateFlow<Transfer?>(null)
@@ -117,6 +120,7 @@ object Link : Native.Callbacks {
             "peers" -> scope.launch { runCatching { refresh() } }
             // Without this, the processor falls asleep during a transfer.
             "busy" -> synchronized(wake) {
+                active = e.getInt("active")
                 if (e.getInt("active") > 0) wake.acquire(60 * 60_000L) else if (wake.isHeld) wake.release()
             }
             "received" -> {
@@ -158,6 +162,13 @@ object Link : Native.Callbacks {
         // Tells connected computers about a new name.
         computers.value?.forEach { runCatching { request("ping", "id" to it.id) } }
     }
+
+    suspend fun checkUpdate(current: String, folder: File) =
+        (call("updateCheck", "current" to current, "dir" to folder.path) as? JSONObject)?.let {
+            Update(it.getString("version"), it.getLong("size"), file = if (it.isNull("file")) null else it.getString("file"))
+        }
+    suspend fun downloadUpdate(folder: File) = call("updateDownload", "dir" to folder.path) as String
+    suspend fun updateProgress() = (call("updateProgress") as Number).toLong()
 
     fun networkChanged() = scope.launch { if (started) runCatching { request("network") } }
 

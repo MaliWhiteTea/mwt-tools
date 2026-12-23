@@ -22,6 +22,7 @@ class App : Application() {
         super.onCreate()
         Notifications.createChannels(this)
         Link.init(this)
+        Updates.init(this)
     }
 }
 
@@ -73,6 +74,7 @@ class BootReceiver : BroadcastReceiver() {
 object Notifications {
     private const val RUNNING = "running"
     private const val FILES = "files"
+    private const val UPDATES = "updates"
     private var names = mutableListOf<String>()
 
     private fun manager(context: Context) = context.getSystemService(NotificationManager::class.java)
@@ -81,6 +83,7 @@ object Notifications {
         listOf(
             NotificationChannel(RUNNING, "Bağlantı açık", NotificationManager.IMPORTANCE_MIN).apply { setShowBadge(false) },
             NotificationChannel(FILES, "Gelen dosyalar", NotificationManager.IMPORTANCE_DEFAULT),
+            NotificationChannel(UPDATES, "Güncellemeler", NotificationManager.IMPORTANCE_LOW),
         )
     )
 
@@ -107,6 +110,18 @@ object Notifications {
     }
 
     fun busy(context: Context) = show(context, 3, "Başka bir aktarım sürüyor", "Bitince yeniden dene.")
+
+    fun update(context: Context, title: String, text: String, tap: PendingIntent = open(context)) = manager(context).notify(
+        4,
+        Notification.Builder(context, UPDATES)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setStyle(Notification.BigTextStyle().bigText(text))
+            .setContentIntent(tap)
+            .setAutoCancel(true)
+            .build(),
+    )
 
     private fun show(context: Context, id: Int, title: String, text: String) = manager(context).notify(
         id,

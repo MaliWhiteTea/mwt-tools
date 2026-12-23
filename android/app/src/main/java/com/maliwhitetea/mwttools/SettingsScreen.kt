@@ -1,6 +1,7 @@
 package com.maliwhitetea.mwttools
 
 import android.content.Context
+import android.content.Intent
 import android.os.Environment
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -15,7 +16,9 @@ import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
@@ -31,6 +34,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.core.net.toUri
 import java.io.File
 
 @Composable
@@ -65,8 +69,7 @@ fun SettingsScreen(computers: List<Computer>, onUnpair: (Computer) -> Unit, onCl
         if (computers.isNotEmpty()) Setting("Eşli bilgisayarlar") {
             computers.forEach { computer -> PairedComputer(computer) { onUnpair(computer) } }
         }
-        val version = remember { context.packageManager.getPackageInfo(context.packageName, 0).versionName }
-        Muted("MWT Tools $version")
+        UpdateSetting(settings, ::save)
     }
 }
 
@@ -94,6 +97,40 @@ private fun InboxSetting(context: Context, settings: Settings, save: (Settings) 
             }
         }
     }
+}
+
+@Composable
+private fun UpdateSetting(settings: Settings, save: (Settings) -> Unit) = Panel {
+    val context = LocalContext.current
+    val update by Updates.found.collectAsState()
+    val message by Updates.message.collectAsState()
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text("Kendiliğinden güncelle", style = MaterialTheme.typography.titleMedium)
+            Muted("Yeni sürüm Wi-Fi'de indirilir. Mobil veride önce sorulur.")
+        }
+        Switch(settings.update, { save(settings.copy(update = it)) })
+    }
+    if (settings.update && !Updates.mayInstall()) {
+        Muted("Her seferinde sormadan kurabilmesi için bir kez izin ver: Bu kaynaktan izin ver.")
+        TextButton(onClick = {
+            val page = Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, "package:${context.packageName}".toUri())
+            runCatching { context.startActivity(page) }
+        }) { Text("İzin ver") }
+    }
+    val new = update
+    val done = new?.done
+    when {
+        new == null -> TextButton(onClick = { Updates.check() }) { Text("Güncelleme denetle") }
+        done != null -> {
+            Text("${new.version} indiriliyor")
+            LinearProgressIndicator({ done.toFloat() / new.size }, Modifier.fillMaxWidth())
+        }
+        new.file != null -> Button(onClick = { Updates.install() }, Modifier.fillMaxWidth()) { Text("${new.version} sürümünü kur") }
+        else -> Button(onClick = { Updates.download() }, Modifier.fillMaxWidth()) { Text("${new.version} sürümünü indir (${formatSize(new.size)})") }
+    }
+    message?.let { Muted(it) }
+    Muted("MWT Tools ${remember { Updates.current }}")
 }
 
 @Composable

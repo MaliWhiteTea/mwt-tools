@@ -110,12 +110,14 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         onScreen = true
+        Updates.visible = true
         visits++
     }
 
     override fun onStop() {
         super.onStop()
         onScreen = false
+        Updates.visible = false
         if (!isChangingConfigurations) stopBrowsing()
     }
 

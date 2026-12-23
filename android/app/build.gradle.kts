@@ -1,3 +1,4 @@
+import groovy.json.JsonSlurper
 import java.util.Properties
 
 plugins {
@@ -12,6 +13,9 @@ val signing = Properties().apply {
     if (file.isFile) file.inputStream().use(::load)
 }
 
+// One version number for the computer and the phone.
+val version = (JsonSlurper().parse(rootDir.resolve("../package.json")) as Map<*, *>)["version"] as String
+
 android {
     namespace = "com.maliwhitetea.mwttools"
     compileSdk = 36
@@ -21,8 +25,9 @@ android {
         applicationId = "com.maliwhitetea.mwttools"
         minSdk = 31
         targetSdk = 36
-        versionCode = 3
-        versionName = "0.2.0"
+        // 1.2.3 becomes 10203.
+        versionCode = version.split(".").fold(0) { code, part -> code * 100 + part.toInt() }
+        versionName = version
         ndk { abiFilters += "arm64-v8a" }
     }
 
