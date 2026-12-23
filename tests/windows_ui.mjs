@@ -34,6 +34,9 @@ page.on("pageerror", (e) => errors.push(String(e)));
 const shot = (name) => page.screenshot({ path: join(shots, `${name}.png`) });
 
 try {
+  // The window starts on an empty page.
+  await page.waitForFunction(() => window.__TAURI_INTERNALS__ && document.querySelector(".category-card"), null, { timeout: 60_000 });
+
   // Bundled programs
   const ffmpeg = await page.evaluate(() => window.__TAURI_INTERNALS__.invoke("ffmpeg_status"));
   console.log(ffmpeg);

@@ -166,6 +166,13 @@ pub fn show_window(app: &AppHandle) {
         let _ = window.set_focus();
         return;
     }
+    // On Windows, creating a window inside an event handler (tray, second
+    // start) would block forever, so it is done from another thread.
+    let app = app.clone();
+    std::thread::spawn(move || create_window(&app));
+}
+
+fn create_window(app: &AppHandle) {
     let config = app.config().app.windows[0].clone();
     if let Err(e) = WebviewWindowBuilder::from_config(app, &config).and_then(|b| b.build()) {
         eprintln!("window: {e}");
@@ -236,7 +243,7 @@ pub fn setup(app: &AppHandle) {
         let _ = set_autostart(app, false);
         app.exit(0);
     } else if !hidden {
-        show_window(app);
+        create_window(app);
     }
 }
 
