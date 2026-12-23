@@ -1,0 +1,13 @@
+import { createElement } from "react";
+import { PhoneIcon } from "../../components/Icons";
+import { Category } from "../types";
+import { PhoneTool } from "./PhoneTool";
+
+export const phoneCategory: Category = {
+  id: "phone",
+  title: "Telefon",
+  description: "Android telefonla bilgisayar arasında USB kablosuyla dosya kopyala.",
+  icon: createElement(PhoneIcon),
+  component: PhoneTool,
+  linuxOnly: true,
+};
