@@ -29,7 +29,7 @@ Dosyaların internete gönderilmez. İnternet bağlantısı gerekmez.
 - [Proje yapısı](#proje-yapısı)
 - [Yeni kategori eklemek](#yeni-kategori-eklemek)
 - [Tasarımı değiştirmek](#tasarımı-değiştirmek)
-- [Windows'a taşımak](#windowsa-taşımak)
+- [Windows sürümü](#windows-sürümü)
 - [Yol haritası](#yol-haritası)
 
 ## Neler yapabilir?
@@ -48,9 +48,9 @@ Uygulama ana ekrandaki **kategorilerden** oluşur. Bir kategoriye tıklayınca o
 | Yeni dosyaya kaydetme | Orijinal dosyaya dokunulmaz, sonuç yeni bir MP4 olarak yazılır |
 | İlerleme ve iptal | Kaydederken yüzde gösterilir, istersen iptal edersin |
 
-### 📱 Telefon (yalnızca Linux)
+### 📱 Telefon (Linux ve Windows)
 
-Android telefonla bilgisayar arasında USB kablosuyla dosya aktarır. Kart diğer işletim sistemlerinde görünmez.
+Android telefonla bilgisayar arasında USB kablosuyla dosya aktarır. Kart macOS'ta görünmez.
 
 | Özellik | Açıklama |
 | --- | --- |
@@ -71,6 +71,14 @@ Root gerekmez. Dahili depolama ve SD karttaki ortak dosyalara erişir; uygulamal
 | ![Telefon ekranı, koyu tema](docs/telefon-dark.png) | ![Telefon ekranı, açık tema](docs/telefon-light.png) |
 
 ## Kurulum
+
+### Windows
+
+`MWT Tools_<sürüm>_x64-setup.exe` dosyasını çalıştır. FFmpeg ve adb içinde gelir, ayrıca bir şey kurman gerekmez. Yönetici izni istemez.
+
+Dosyayı almak için [Actions](https://github.com/MaliWhiteTea/mwt-tools/actions/workflows/build.yml) sayfasında en üstteki yeşil çalışmayı aç ve sayfanın altındaki **MWT-Tools-Windows** paketini indir (GitHub'a giriş yapmış olman gerekir).
+
+> **Not:** Kurulum dosyası imzalı olmadığı için Windows "Bilgisayarınız korundu" uyarısı gösterebilir. **Ek bilgi › Yine de çalıştır** ile devam edebilirsin.
 
 ### Arch Linux
 
@@ -118,7 +126,7 @@ Uygulamayı derler, `~/.local/share/mwt-tools` içine kurar, uygulama menüsüne
 npm run tauri build
 ```
 
-Hazır paketler `src-tauri/target/release/bundle/` klasörüne yazılır (Linux'ta `.deb`, `.rpm`, `.AppImage`).
+Hazır paketler `src-tauri/target/release/bundle/` klasörüne yazılır (Linux'ta `.deb`, `.rpm`, `.AppImage`). Windows için [Windows sürümü](#windows-sürümü) bölümüne bak.
 
 ## Kullanım
 
@@ -137,6 +145,8 @@ Hazır paketler `src-tauri/target/release/bundle/` klasörüne yazılır (Linux'
 3. Bir panelde dosyaları seç (Ctrl ve Shift ile çoklu seçim olur), diğer panelde hedef klasörü aç, ortadaki **Telefona** ya da **Bilgisayara** düğmesine bas.
 4. Telefondaki dosyaları **Yeni klasör**, **Adlandır** ve **Sil** ile düzenle. Silerken yedekleme seçeneği açık gelir, yedekler `~/Telefon Yedekleri` klasörüne yazılır. Telefondan silinen dosyalar çöp kutusuna gitmez.
 
+Windows'ta telefon hiç görünmüyorsa önce başka bir kablo dene. Sonra **Windows Update › Gelişmiş seçenekler › İsteğe bağlı güncellemeler** içinde telefon sürücüsü ara, yoksa telefon markasının USB sürücüsünü kur.
+
 ## Proje yapısı
 
 ```
@@ -148,10 +158,11 @@ mwt-tools/
 │   │   ├── theme.css            Tüm renkler, yazı tipleri ve ölçüler
 │   │   └── ThemeContext.tsx     Açık/koyu tema seçimi
 │   ├── styles/base.css          Genel stiller
+│   ├── platform.ts              Linux mu Windows mu
 │   └── categories/
 │       ├── registry.ts          Ana ekrandaki kategorilerin listesi
 │       ├── types.ts             Kategori tanımı
-│       ├── phone/               Telefon kategorisi (yalnızca Linux)
+│       ├── phone/               Telefon kategorisi (Linux ve Windows)
 │       │   ├── PhoneTool.tsx    Ekran
 │       │   ├── FilePane.tsx     Dosya paneli
 │       │   ├── Dialogs.tsx      Silme, adlandırma ve çakışma pencereleri
@@ -160,7 +171,10 @@ mwt-tools/
 │           ├── VideoTool.tsx    Ekran
 │           ├── api.ts           Backend çağrıları
 │           └── video.css
+├── scripts/                     Linux kurulumu, Windows araçlarını indirme
+├── tests/                       Sahte telefon ve Windows arayüz testi
 └── src-tauri/                   Backend (Rust)
+    ├── windows/                 Windows kurulum dosyasının ayarları
     └── src/
         ├── lib.rs               Komutların kaydı
         ├── ffmpeg.rs            FFmpeg'i bulma ve çalıştırma
@@ -175,7 +189,7 @@ mwt-tools/
 - **Önizleme** tarayıcının kendi video oynatıcısıyla yapılır. Hız ve ses ayarı oynatıcıya anında uygulanır.
 - **Kaydetme** işini FFmpeg yapar. Görüntü `setpts` filtresiyle, ses `atempo` filtresiyle hızlandırılır. `atempo` en iyi 0.5 ile 2 arasında çalıştığı için yüksek hızlarda filtre zincirlenir (4x için `atempo=2,atempo=2`, 100x için altı tane `atempo=2` ve bir `atempo=1.5625`). Hız sınırı yoktur, sadece 0.01x altına inilemez.
 - Tarayıcının oynatıcısı en fazla 16x oynatabildiği için daha yüksek hızlarda önizleme 16x'te kalır ve bunu belirten bir not çıkar. Kaydedilen dosya ise seçtiğin hızda olur. Çıktı H.264 + AAC MP4'tür.
-- **FFmpeg aranırken** önce uygulamanın yanındaki kopyaya, sonra sistemdeki `PATH`'e bakılır.
+- **FFmpeg aranırken** önce uygulamanın yanındaki kopyaya, sonra sistemdeki `PATH`'e bakılır. adb'de sıra terstir, çünkü iki farklı adb sürümü birbirinin sunucusunu kapatır.
 - **Telefon** tarafında listeleme, silme ve adlandırma `adb shell` ile yapılır. Dosyalar adb'nin kendi aktarım protokolüyle kopyalanır, ilerleme yüzdesi buradan gelir.
 
 ### Testler
@@ -193,6 +207,8 @@ Telefon testi bağlı bir telefon ister ve yalnızca kendi açtığı klasörde 
 MWT_TEST_PHONE=<seri-no> cargo test real_phone -- --ignored
 ```
 
+Her gönderimde GitHub Actions bir Windows makinesinde kurulum dosyasını derler, kurar ve uygulamayı açıp dener. Orada gerçek telefon olmadığı için `tests/fake_phone.py` adb'ye telefon gibi davranır.
+
 ## Yeni kategori eklemek
 
 1. `src/categories/<kategori>/` klasörü oluştur ve bir `Category` nesnesi dışa aktar:
@@ -208,7 +224,7 @@ MWT_TEST_PHONE=<seri-no> cargo test real_phone -- --ignored
    ```
 
 2. `src/categories/registry.ts` içindeki listeye ekle.
-3. Kategori yalnızca Linux'ta çalışacaksa nesneye `linuxOnly: true` ekle.
+3. Kategori her sistemde çalışmayacaksa nesneye `platforms: ["linux", "windows"]` gibi bir liste ekle.
 4. Backend gerekiyorsa `src-tauri/src/modules/<kategori>.rs` dosyasını oluştur, `modules/mod.rs`'e ekle ve komutlarını `lib.rs` içindeki `invoke_handler`'a kaydet.
 
 Mevcut kodun başka hiçbir yerine dokunmak gerekmez.
@@ -229,25 +245,30 @@ Bütün görünüm `src/theme/theme.css` dosyasındaki değişkenlerden gelir:
 - Renkleri, köşe yuvarlaklığını ya da yazı tipini değiştirmek için sadece bu dosyayı düzenle.
 - Yeni bir tema eklemek için bir blok kopyala, adını değiştir (`[data-theme="mavi"]`) ve `ThemeContext.tsx` içindeki `THEMES` listesine ekle.
 
-## Windows'a taşımak
+## Windows sürümü
 
-**Video** kategorisi baştan Windows düşünülerek yazıldı. **Telefon** kategorisi şimdilik yalnızca Linux'ta derlenir ve görünür.
+Windows'ta derlemek için [Tauri'nin Windows gereksinimlerini](https://v2.tauri.app/start/prerequisites/#windows) kur, sonra:
 
-- Dosya yolları hem `/` hem `\` ile çalışır.
-- FFmpeg çalışırken Windows'ta siyah konsol penceresi açılmaz.
-- FFmpeg uygulamayla birlikte dağıtılabilir: `ffmpeg.exe` ve `ffprobe.exe` dosyalarını uygulama klasörüne koymak yeterli.
+```bash
+npm install
+npm run build:windows
+```
 
-Windows'ta derlemek için [Tauri'nin Windows gereksinimlerini](https://v2.tauri.app/start/prerequisites/#windows) kurup aynı `npm run tauri build` komutunu çalıştır.
+Bu komut adb ve FFmpeg'i indirir, sağlama toplamlarını kontrol eder ve kurulum dosyasını `src-tauri/target/release/bundle/nsis/` içine yazar.
+
+- Telefondaki bazı dosya adları Windows'ta geçersizdir (`12:30.jpg` gibi). Bilgisayara kopyalarken bu karakterler `_` olur.
+- iPhone biçimindeki (HEIC) fotoğraflar ve bazı video biçimleri uygulama içinde önizlenemeyebilir. Kopyalama ve kaydetme yine çalışır.
+- Kurulum dosyasıyla gelen FFmpeg (GPL v3) ve adb (Apache 2.0) ayrı programlardır. Lisansları ve kaynak kod adresleri kurulum klasöründeki `licenses` içinde ve [THIRD-PARTY.txt](src-tauri/windows/THIRD-PARTY.txt) dosyasındadır.
 
 ## Yol haritası
 
 - [x] Video: sınırsız hız değiştirme ve ses kapatma
-- [x] Telefon: USB ile dosya aktarımı (Linux)
+- [x] Telefon: USB ile dosya aktarımı (Linux ve Windows)
 - [ ] Telefon: Wi-Fi ile bağlantı
 - [ ] Video: kırpma, format dönüştürme, sıkıştırma
 - [ ] Yeni kategoriler (görsel, PDF, ses, not)
 - [ ] Yerel yapay zekâ desteği (Ollama / llama.cpp ile, yine internetsiz)
-- [ ] Windows kurulum paketi
+- [x] Windows kurulum paketi
 
 ## Lisans
 
