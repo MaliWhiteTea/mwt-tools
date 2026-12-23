@@ -86,6 +86,10 @@ def main(key, apk):
     owner = shell(f"stat -c %U {data}").strip()
     subprocess.run(["adb", "shell", f"cat > {data}/peers.json"], input=peers, text=True, check=True)
     shell(f"chown {owner}:{owner} {data}/peers.json && restorecon {data}/peers.json")
+    # A stopped app does nothing until it is opened again.
+    shell(f"am start -W -n {APP}/.MainActivity")
+    time.sleep(5)
+    shell("input keyevent HOME")
     # What the user allows once in the settings.
     shell(f"appops set {APP} REQUEST_INSTALL_PACKAGES allow")
 
