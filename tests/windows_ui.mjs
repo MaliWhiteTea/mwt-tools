@@ -25,7 +25,9 @@ for (let i = 0; !browser; i++) {
     await new Promise((r) => setTimeout(r, 1000));
   }
 }
-const page = browser.contexts()[0].pages()[0];
+// The debugging port opens a moment before the window has a page.
+const context = browser.contexts()[0];
+const page = context.pages()[0] ?? (await context.waitForEvent("page", { timeout: 60_000 }));
 page.setDefaultTimeout(30_000);
 const errors = [];
 page.on("pageerror", (e) => errors.push(String(e)));
@@ -37,6 +39,15 @@ try {
   console.log(ffmpeg);
   assert.ok(ffmpeg.available && ffmpeg.path.toLowerCase().includes("mwt tools"), "bundled FFmpeg is used");
   await shot("1-ana-ekran");
+
+  // Devices category: the connection starts and shows a pairing code
+  await page.getByText("Cihazlarım", { exact: true }).click();
+  await page.getByRole("button", { name: "Eşleme kodu göster" }).click();
+  await page.getByAltText("Eşleme kodu").waitFor();
+  // The code itself stays out of the pictures, which are public.
+  await page.getByRole("button", { name: "Vazgeç" }).click();
+  await shot("1b-cihazlarim");
+  await page.getByTitle("Ana ekran").click();
 
   // Phone category
   await page.getByText("Telefon", { exact: true }).click();
