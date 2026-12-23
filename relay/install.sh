@@ -17,6 +17,7 @@ SITE=/etc/nginx/sites-available/mwt-relay
 # last, so that the sites that were here before keep that role.
 ENABLED=/etc/nginx/sites-enabled/zz-mwt-relay
 WEBROOT=/var/www/mwt-relay
+UPDATES=/var/www/mwt-updates
 
 fail() { echo "$*" >&2; exit 1; }
 [ "$(id -u)" = 0 ] || fail "Run this as root."
@@ -59,7 +60,7 @@ server {
 }
 NGINX
 }
-mkdir -p "$WEBROOT"
+mkdir -p "$WEBROOT" "$UPDATES"
 live=/etc/letsencrypt/live/$DOMAIN
 if [ ! -e "$live/fullchain.pem" ]; then
   http_site > "$SITE"
@@ -141,6 +142,8 @@ server {
     ssl_certificate $live/fullchain.pem;
     ssl_certificate_key $live/privkey.pem;
     access_log off;
+    # New versions of the apps, put there by scripts/publish.py.
+    location /updates/ { alias $UPDATES/; }
     location / {
         proxy_pass https://127.0.0.1:3341;
         proxy_http_version 1.1;
