@@ -47,10 +47,9 @@ try {
   // The code itself stays out of the pictures, which are public.
   await page.getByRole("button", { name: "Vazgeç" }).click();
   await shot("1b-cihazlarim");
-  await page.getByTitle("Ana ekran").click();
 
-  // Phone category
-  await page.getByText("Telefon", { exact: true }).click();
+  // The same screen with a cable
+  await page.getByRole("tab", { name: "Kabloyla" }).click();
   const pc = page.getByRole("region", { name: "Bilgisayar" });
   const phone = page.getByRole("region", { name: "Sahte Telefon" });
   await phone.getByText("telefondan.txt").waitFor();

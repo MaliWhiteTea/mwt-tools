@@ -65,10 +65,9 @@ Bilgisayarla, MWT Tools Android uygulaması kurulu telefonu bir kez eşler. Sonr
 
 Aynı adda dosya varsa bilgisayar ne yapacağını sorar. Telefondan gönderirken hiçbir dosyanın üzerine yazılmaz, yenisi `foto (2).jpg` olur.
 
-### 📱 Telefon (Linux ve Windows)
+#### Kabloyla, telefona uygulama kurmadan
 
-
-Android telefonla bilgisayar arasında USB kablosuyla ya da kablosuz dosya aktarır. Kart macOS'ta görünmez.
+**Kabloyla** sekmesi herhangi bir Android telefonla adb üzerinden çalışır, büyük dosyalarda en hızlı yoldur. Kart macOS'ta görünmez.
 
 | Özellik | Açıklama |
 | --- | --- |
@@ -87,7 +86,7 @@ Root gerekmez. Dahili depolama ve SD karttaki ortak dosyalara erişir; uygulamal
 | Koyu tema | Açık tema |
 | --- | --- |
 | ![Video ekranı, koyu tema](docs/video-dark.png) | ![Video ekranı, açık tema](docs/video-light.png) |
-| ![Telefon ekranı, koyu tema](docs/telefon-dark.png) | ![Telefon ekranı, açık tema](docs/telefon-light.png) |
+| ![Cihazlarım ekranı, koyu tema](docs/telefon-dark.png) | ![Cihazlarım ekranı, açık tema](docs/telefon-light.png) |
 
 ## Kurulum
 
@@ -112,7 +111,7 @@ curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 
 > **Not:** `gst-plugins-good` ve `gst-plugins-bad` uygulama içindeki video önizlemesi için gereklidir. Bunlar olmadan kaydetme çalışır ama önizleme açılmaz.
 
-**Telefon** kategorisi için ayrıca:
+**Kabloyla** sekmesi için ayrıca:
 
 ```bash
 sudo pacman -S --needed android-tools android-udev
@@ -132,7 +131,7 @@ sudo firewall-cmd --permanent --add-port=47821/udp && sudo firewall-cmd --reload
 
 ### Diğer Linux dağıtımları
 
-Tauri'nin [Linux gereksinimleri](https://v2.tauri.app/start/prerequisites/#linux) sayfasındaki paketleri, FFmpeg'i ve GStreamer eklentilerini kur. **Telefon** kategorisi için `adb` de gerekir.
+Tauri'nin [Linux gereksinimleri](https://v2.tauri.app/start/prerequisites/#linux) sayfasındaki paketleri, FFmpeg'i ve GStreamer eklentilerini kur. **Kabloyla** sekmesi için `adb` de gerekir.
 
 ### Projeyi çalıştırma
 
@@ -192,10 +191,10 @@ nginx, certbot ve ufw kurulu olmalıdır; betik var olan sitelere dokunmaz. Biti
 
 Ara sunucu dosyaların içeriğini göremez. Bağlanan cihazların IP adreslerini, bağlantı zamanını ve aktarılan veri miktarını görebilir.
 
-### Telefon
+### Kabloyla
 
 1. Telefonda **Ayarlar › Telefon hakkında** bölümünde yapı numarasına (Xiaomi'de OS sürümüne) 7 kez dokun, sonra **Geliştirici seçenekleri** içinden **USB hata ayıklama**yı aç. Bu bir kez yapılır.
-2. Kabloyu tak, telefonda çıkan soruya izin ver ve uygulamada **Telefon** kartını aç.
+2. Kabloyu tak, telefonda çıkan soruya izin ver ve uygulamada **Cihazlarım › Kabloyla** sekmesini aç.
 3. Bir panelde dosyaları seç (Ctrl ve Shift ile çoklu seçim olur), diğer panelde hedef klasörü aç, ortadaki **Telefona** ya da **Bilgisayara** düğmesine bas.
 4. Telefondaki dosyaları **Yeni klasör**, **Adlandır** ve **Sil** ile düzenle. Silerken yedekleme seçeneği açık gelir, yedekler `~/Telefon Yedekleri` klasörüne yazılır. Telefondan silinen dosyalar çöp kutusuna gitmez.
 
@@ -229,7 +228,7 @@ mwt-tools/
 │       ├── registry.ts          Ana ekrandaki kategorilerin listesi
 │       ├── types.ts             Kategori tanımı
 │       ├── devices/             Cihazlarım kategorisi (Linux ve Windows)
-│       ├── phone/               Telefon kategorisi (Linux ve Windows)
+│       ├── phone/               Cihazlarım'ın Kabloyla sekmesi
 │       │   ├── PhoneTool.tsx    Ekran
 │       │   ├── FilePane.tsx     Dosya paneli
 │       │   ├── Dialogs.tsx      Silme, adlandırma ve çakışma pencereleri
@@ -251,8 +250,8 @@ mwt-tools/
         ├── adb.rs               adb komutları ve dosya aktarım protokolü
         └── modules/
             ├── devices.rs       Cihazlarım: arka planda çalışma, simge, komutlar
-            ├── phone.rs         Telefon: listeleme, kopyalama, yedekli silme
-            ├── phone_wifi.rs    Telefon: kablosuz bağlanma ve kapatma
+            ├── phone.rs         Kabloyla: listeleme, kopyalama, yedekli silme
+            ├── phone_wifi.rs    Kabloyla: kablosuz bağlanma ve kapatma
             └── video.rs         Video bilgisi okuma ve dışa aktarma
 ```
 
@@ -262,7 +261,7 @@ mwt-tools/
 - **Kaydetme** işini FFmpeg yapar. Görüntü `setpts` filtresiyle, ses `atempo` filtresiyle hızlandırılır. `atempo` en iyi 0.5 ile 2 arasında çalıştığı için yüksek hızlarda filtre zincirlenir (4x için `atempo=2,atempo=2`, 100x için altı tane `atempo=2` ve bir `atempo=1.5625`). Hız sınırı yoktur, sadece 0.01x altına inilemez.
 - Tarayıcının oynatıcısı en fazla 16x oynatabildiği için daha yüksek hızlarda önizleme 16x'te kalır ve bunu belirten bir not çıkar. Kaydedilen dosya ise seçtiğin hızda olur. Çıktı H.264 + AAC MP4'tür.
 - **FFmpeg aranırken** önce uygulamanın yanındaki kopyaya, sonra sistemdeki `PATH`'e bakılır. adb'de sıra terstir, çünkü iki farklı adb sürümü birbirinin sunucusunu kapatır.
-- **Telefon** tarafında listeleme, silme ve adlandırma `adb shell` ile yapılır. Dosyalar adb'nin kendi aktarım protokolüyle kopyalanır, ilerleme yüzdesi buradan gelir.
+- **Kabloyla** sekmesinde listeleme, silme ve adlandırma `adb shell` ile yapılır. Dosyalar adb'nin kendi aktarım protokolüyle kopyalanır, ilerleme yüzdesi buradan gelir.
 
 - **Cihazlarım** açık kaynaklı [iroh](https://github.com/n0-computer/iroh) kütüphanesini kullanır. Cihazlar birbirini genel anahtarlarıyla tanır ve aradaki her şey uçtan uca şifrelidir. Parmak izi denetimi bilgisayarda yapılır: telefonun güvenli donanımındaki anahtar, yalnızca parmak izinden sonra bilgisayarın sorusunu imzalayabilir.
 

@@ -5,6 +5,7 @@ import { Entry, localList, localPlaces, photoBytes, Place } from "../phone/api";
 import { ConflictDialog, DeleteDialog, Modal, NameDialog } from "../phone/Dialogs";
 import { FilePane } from "../phone/FilePane";
 import { formatSize, photoType, stamp } from "../phone/format";
+import { PhoneTool } from "../phone/PhoneTool";
 import { PhotoPreview } from "../phone/PhotoPreview";
 import { Pane, usePane } from "../phone/usePane";
 import {
@@ -34,13 +35,16 @@ import "../phone/phone.css";
 import "./devices.css";
 
 const NO_PLACES: Place[] = [];
+const CABLE = "cable";
+/** Remembered while the app runs, so that returning opens the same tab. */
+let lastChosen = "";
 
 type Reach = { id: string; state: "searching" } | { id: string; state: "away"; error: string } | { id: string; state: "here"; places: Place[] };
 
 export function DevicesTool() {
   const [status, setStatus] = useState<DevicesStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [chosen, setChosen] = useState<string | null>(null);
+  const [chosen, setChosen] = useState(lastChosen);
   const [dialog, setDialog] = useState<"pair" | "settings" | null>(null);
 
   const refresh = useCallback(async () => {
@@ -68,15 +72,43 @@ export function DevicesTool() {
 
   if (error) return <p className="error">{error}</p>;
   if (!status) return <p className="muted">Açılıyor…</p>;
-  const device = status.devices.find((d) => d.id === chosen) ?? status.devices[0];
+  const device = status.devices.find((d) => d.id === chosen) ?? (status.devices[0] as PairedDevice | undefined);
+
+  const cable = chosen === CABLE;
+  const choose = (id: string) => {
+    lastChosen = id;
+    setChosen(id);
+  };
 
   return (
-    <div className="phone-tool">
-      {device ? (
-        <Browser key={device.id} device={device} devices={status.devices} onChoose={setChosen} onSettings={() => setDialog("settings")} />
-      ) : (
-        <Welcome onPair={() => setDialog("pair")} onSettings={() => setDialog("settings")} />
-      )}
+    <div className="devices">
+      <div className="device-tabs">
+        <div role="tablist" aria-label="Cihaz">
+          {status.devices.map((d) => (
+            <button key={d.id} role="tab" aria-selected={!cable && d === device} onClick={() => choose(d.id)}>
+              {d.name}
+            </button>
+          ))}
+          {!device && (
+            <button role="tab" aria-selected={!cable} onClick={() => choose("")}>
+              Uygulamayla
+            </button>
+          )}
+          <button role="tab" aria-selected={cable} title="Büyük dosyalarda en hızlısı. Telefonda uygulama gerekmez." onClick={() => choose(CABLE)}>
+            Kabloyla
+          </button>
+        </div>
+        <button onClick={() => setDialog("settings")}>Ayarlar</button>
+      </div>
+      <div className="device-body">
+        {cable ? (
+          <PhoneTool />
+        ) : (
+          <div className="phone-tool">
+            {device ? <Browser key={device.id} device={device} /> : <Welcome onPair={() => setDialog("pair")} onCable={() => choose(CABLE)} />}
+          </div>
+        )}
+      </div>
       {dialog === "pair" && <PairDialog onClose={() => setDialog(null)} />}
       {dialog === "settings" && (
         <SettingsDialog status={status} onChanged={refresh} onPair={() => setDialog("pair")} onClose={() => setDialog(null)} />
@@ -85,7 +117,7 @@ export function DevicesTool() {
   );
 }
 
-function Welcome({ onPair, onSettings }: { onPair: () => void; onSettings: () => void }) {
+function Welcome({ onPair, onCable }: { onPair: () => void; onCable: () => void }) {
   return (
     <div className="panel devices-welcome">
       <h2>Telefonunu bir kez eşle</h2>
@@ -102,7 +134,7 @@ function Welcome({ onPair, onSettings }: { onPair: () => void; onSettings: () =>
         kapatsan da çalışmaya devam eder.
       </p>
       <div className="modal-actions">
-        <button onClick={onSettings}>Ayarlar</button>
+        <button onClick={onCable}>Uygulamasız, kabloyla kullan</button>
         <button className="primary" onClick={onPair}>
           Eşleme kodu göster
         </button>
@@ -111,8 +143,7 @@ function Welcome({ onPair, onSettings }: { onPair: () => void; onSettings: () =>
   );
 }
 
-function Browser(props: { device: PairedDevice; devices: PairedDevice[]; onChoose: (id: string) => void; onSettings: () => void }) {
-  const { device, devices } = props;
+function Browser({ device }: { device: PairedDevice }) {
   const [pcPlaces, setPcPlaces] = useState<Place[]>(NO_PLACES);
   const [reach, setReach] = useState<Reach>({ id: device.id, state: "searching" });
   const [attempt, setAttempt] = useState(0);
@@ -204,7 +235,6 @@ function Browser(props: { device: PairedDevice; devices: PairedDevice[]; onChoos
           footer={<Preview pane={phone} load={(e) => devicesPhoto(device.id, e)} />}
           tools={
             <>
-              {devices.length > 1 && <DeviceSelect {...props} disabled={running} />}
               <button disabled={running || !phoneReady} onClick={() => setDialog("mkdir")}>
                 Yeni klasör
               </button>
@@ -214,7 +244,6 @@ function Browser(props: { device: PairedDevice; devices: PairedDevice[]; onChoos
               <button className="danger" disabled={running || !phone.selection.length} onClick={() => setDialog("delete")}>
                 Sil
               </button>
-              <button onClick={props.onSettings}>Ayarlar</button>
             </>
           }
           empty={
@@ -225,7 +254,7 @@ function Browser(props: { device: PairedDevice; devices: PairedDevice[]; onChoos
                   <>
                     <h2>{device.name} şu an uzakta</h2>
                     <p>{reach.error}</p>
-                    <p className="muted">Ulaşılınca burası kendiliğinden açılır.</p>
+                    <p className="muted">Ulaşılınca burası kendiliğinden açılır. Beklemeden devam etmek için kabloyu takıp Kabloyla sekmesini aç.</p>
                   </>
                 )}
                 {reach.state === "here" && (
@@ -237,10 +266,6 @@ function Browser(props: { device: PairedDevice; devices: PairedDevice[]; onChoos
                     <button onClick={() => { setReach({ id: device.id, state: "searching" }); setAttempt(attempt + 1); }}>Yeniden dene</button>
                   </>
                 )}
-                <div className="modal-actions">
-                  {devices.length > 1 && <DeviceSelect {...props} disabled={running} />}
-                  <button onClick={props.onSettings}>Ayarlar</button>
-                </div>
               </div>
             )
           }
@@ -302,18 +327,6 @@ function Browser(props: { device: PairedDevice; devices: PairedDevice[]; onChoos
         />
       )}
     </>
-  );
-}
-
-function DeviceSelect(props: { device: PairedDevice; devices: PairedDevice[]; onChoose: (id: string) => void; disabled: boolean }) {
-  return (
-    <select aria-label="Cihaz seç" value={props.device.id} disabled={props.disabled} onChange={(e) => props.onChoose(e.target.value)}>
-      {props.devices.map((d) => (
-        <option key={d.id} value={d.id}>
-          {d.name}
-        </option>
-      ))}
-    </select>
   );
 }
 

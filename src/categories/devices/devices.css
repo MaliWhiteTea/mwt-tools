@@ -12,3 +12,11 @@
 .modal form .text-input { margin-bottom: var(--space-2); }
 .setting { display: flex; align-items: center; gap: var(--space-2); margin: var(--space-2) 0; font-size: 14px; }
 .setting > :first-child { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.devices { display: flex; flex-direction: column; gap: var(--space-3); height: 100%; }
+.device-body { flex: 1; min-height: 0; }
+.device-tabs { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); }
+.device-tabs [role="tablist"] { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.device-tabs button { padding: var(--space-1) var(--space-3); font-size: 14px; }
+.device-tabs [role="tab"] { background: transparent; color: var(--text-muted); }
+.device-tabs [aria-selected="true"] { background: var(--surface); color: var(--text); border-color: var(--accent); font-weight: 600; }

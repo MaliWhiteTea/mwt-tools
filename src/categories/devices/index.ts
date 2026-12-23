@@ -6,7 +6,7 @@ import { DevicesTool } from "./DevicesTool";
 export const devicesCategory: Category = {
   id: "devices",
   title: "Cihazlarım",
-  description: "Telefonunla bir kez eşle, sonra her yerden dosya gönder ve dosyalarına göz at.",
+  description: "Telefonunla dosya alıp ver: bir kez eşle, her yerden ulaş ya da kabloyu tak.",
   icon: createElement(DevicesIcon),
   component: DevicesTool,
   platforms: ["linux", "windows"],
