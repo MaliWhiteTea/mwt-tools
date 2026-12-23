@@ -218,32 +218,40 @@ impl Link {
         if options.on_conflict == OnConflict::Ask && !taken.is_empty() {
             return Ok(Some(Outcome::Conflicts { count: taken.len(), names: taken.iter().take(50).cloned().collect() }));
         }
-        let conn = job.or_cancel(self.connect(id)).await?;
-        self.settle(&conn).await;
-        if !options.allow_mobile && job.or_cancel(self.costs_mobile_data(&conn, job.total_bytes)).await? {
-            return Ok(Some(Outcome::MobileData { bytes: job.total_bytes }));
+        match self.connect_for(id, job).await {
+            Err(e) if e == COSTS => Ok(Some(Outcome::MobileData { bytes: job.total_bytes })),
+            result => result.map(|_| None),
         }
-        job.cleared = Some(conn);
-        Ok(None)
     }
 
     /// The best connection right now. If it is not the one that the job began
     /// with, such as after pulling out the cable, it must not silently use up
     /// mobile data.
     async fn connect_for(&self, id: EndpointId, job: &mut Job) -> Result<Arc<Conn>, String> {
-        let conn = job.or_cancel(self.connect(id)).await?;
-        if job.cleared.as_ref().is_some_and(|c| Arc::ptr_eq(c, &conn)) {
+        let mut pulled = false;
+        loop {
+            let conn = job.or_cancel(self.connect(id)).await?;
+            if job.cleared.as_ref().is_some_and(|c| Arc::ptr_eq(c, &conn)) {
+                return Ok(conn);
+            }
+            if conn.cable.is_none() && !job.allow_mobile {
+                let left = job.total_bytes.saturating_sub(job.done_bytes);
+                match job.or_cancel(self.costs_mobile_data(&conn, left)).await {
+                    Ok(true) => return Err(COSTS.into()),
+                    Ok(false) => {}
+                    // Lost just now, so the next one may be better.
+                    Err(_) if !pulled && conn.conn.close_reason().is_some() => {
+                        pulled = true;
+                        continue;
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
+            // Also without the question: not through the relay if it can be avoided.
+            self.settle(&conn).await;
+            job.cleared = Some(conn.clone());
             return Ok(conn);
         }
-        if conn.cable.is_none() {
-            self.settle(&conn).await;
-            let left = job.total_bytes.saturating_sub(job.done_bytes);
-            if !job.allow_mobile && job.or_cancel(self.costs_mobile_data(&conn, left)).await? {
-                return Err(COSTS.into());
-            }
-        }
-        job.cleared = Some(conn.clone());
-        Ok(conn)
     }
 
     /// Send files and folders into the folder `into` of a phone, or into the

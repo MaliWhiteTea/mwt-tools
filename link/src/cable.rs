@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 use std::io::{self, IoSliceMut};
 use std::num::NonZeroUsize;
-use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
@@ -21,7 +21,7 @@ use iroh_base::CustomAddr;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::{Notify, mpsc};
 
-use crate::proto::{LINK_ALPN, alpn_for};
+use crate::proto::{Kind, LINK_ALPN, alpn_for};
 use crate::{CODE_BYE, Conn, Event, Link};
 
 /// Any number works, as only our own apps see it.
@@ -236,6 +236,19 @@ impl Cable {
     }
 }
 
+/// Cleans up when the cable is gone, also if the app stops waiting for that.
+struct Plugged<'a> {
+    link: &'a Link,
+    cable: &'a Cable,
+    n: u64,
+}
+
+impl Drop for Plugged<'_> {
+    fn drop(&mut self) {
+        self.link.unplugged(self.cable, self.n);
+    }
+}
+
 impl Link {
     async fn cable(&self) -> Result<&Cable, String> {
         let start = || async {
@@ -252,32 +265,26 @@ impl Link {
     pub async fn plug_in(&self, stream: impl AsyncRead + AsyncWrite) -> Result<bool, String> {
         let cable = self.cable().await?;
         let (n, wire) = cable.add();
-        let found = Mutex::new(None);
+        let _plugged = Plugged { link: self, cable, n };
+        let found = AtomicBool::new(false);
         let talk = async {
             let Some(conn) = self.dial_cable(cable, n).await else { return };
-            *found.lock().unwrap() = Some(conn.conn.remote_id());
+            found.store(true, SeqCst);
             conn.conn.closed().await;
         };
         tokio::select! {
             _ = cable.carry(n, &wire, stream) => {}
             _ = talk => {}
         }
-        self.unplugged(cable, n);
-        let found = found.into_inner().unwrap();
-        if let Some(id) = found {
-            // Have the other way ready before someone needs it.
-            let link = self.clone();
-            tokio::spawn(async move { drop(link.connect(id).await) });
-        }
-        Ok(found.is_some())
+        Ok(found.into_inner())
     }
 
     /// Phone side: the computer connects through this stream.
     pub async fn accept_cable(&self, stream: impl AsyncRead + AsyncWrite) -> Result<(), String> {
         let cable = self.cable().await?;
         let (n, wire) = cable.add();
+        let _plugged = Plugged { link: self, cable, n };
         cable.carry(n, &wire, stream).await;
-        self.unplugged(cable, n);
         Ok(())
     }
 
@@ -304,6 +311,11 @@ impl Link {
         for conn in &gone {
             // Do not wait for a timeout: running copies go on another way now.
             conn.conn.close(VarInt::from_u32(CODE_BYE), b"unplugged");
+            if self.0.kind == Kind::Pc {
+                // Have the other way ready before someone needs it.
+                let (link, id) = (self.clone(), conn.conn.remote_id());
+                tokio::spawn(async move { drop(link.connect(id).await) });
+            }
         }
         if !gone.is_empty() {
             self.0.host.event(Event::Route);
