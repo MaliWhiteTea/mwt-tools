@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use iroh::endpoint::{Connection, ConnectionError, RecvStream, RelayMode, SendStream, VarInt, presets};
+use iroh::endpoint::{ConnectOptions, Connection, ConnectionError, RecvStream, RelayMode, SendStream, VarInt, presets};
 use iroh::{Endpoint, EndpointAddr, RelayConfig, RelayMap, RelayUrl, SecretKey, TransportAddr, Watcher};
 use serde::Serialize;
 
@@ -212,10 +212,13 @@ impl Link {
             let (url, config) = relay_config(&relay)?;
             relays.insert(url, config);
         }
+        let id = SecretKey::from_bytes(&config.secret_key).public();
+        let alpns: Vec<Vec<u8>> =
+            [LINK_ALPN, PAIR_ALPN].iter().flat_map(|p| [proto::alpn_for(p, id), p.to_vec()]).collect();
         let builder = || {
             Endpoint::builder(presets::Minimal)
                 .secret_key(SecretKey::from_bytes(&config.secret_key))
-                .alpns(vec![LINK_ALPN.to_vec(), PAIR_ALPN.to_vec()])
+                .alpns(alpns.clone())
                 .relay_mode(RelayMode::Custom(relays.clone()))
         };
         let fixed = builder()
@@ -346,10 +349,15 @@ impl Link {
 
     async fn accept_loop(self) {
         while let Some(incoming) = self.0.endpoint.accept().await {
+            let names = incoming.decrypt().and_then(|d| d.alpns()).map(|a| a.filter_map(|n| n.ok().map(|n| n.to_vec())).collect::<Vec<_>>());
+            if names.is_some_and(|n| !proto::meant_for(self.id(), &n)) {
+                incoming.ignore();
+                continue;
+            }
             let link = self.clone();
             tokio::spawn(async move {
                 let Ok(Ok(conn)) = tokio::time::timeout(DIAL_TIMEOUT, async { incoming.await }).await else { return };
-                if conn.alpn() == PAIR_ALPN {
+                if conn.alpn().starts_with(PAIR_ALPN) {
                     return link.accept_pairing(conn).await;
                 }
                 if link.0.store.peer(conn.remote_id()).is_none() {
@@ -470,7 +478,7 @@ impl Link {
             let endpoint = self.0.endpoint.clone();
             attempts.spawn(async move {
                 tokio::time::sleep(Duration::from_secs(wait)).await;
-                endpoint.connect(addr, LINK_ALPN).await.ok()
+                connect(&endpoint, addr, LINK_ALPN).await
             });
         }
         let first = async {
@@ -649,6 +657,14 @@ impl Link {
         }
         self.route(conn)
     }
+}
+
+/// Dial one device and nobody else.
+async fn connect(endpoint: &Endpoint, addr: EndpointAddr, protocol: &[u8]) -> Option<Connection> {
+    let name = proto::alpn_for(protocol, addr.id);
+    // Older versions only know the plain name.
+    let options = ConnectOptions::new().with_additional_alpns(vec![protocol.to_vec()]);
+    endpoint.connect_with_opts(addr, &name, options).await.ok()?.await.ok()
 }
 
 fn is_unpaired(reason: &ConnectionError) -> bool {

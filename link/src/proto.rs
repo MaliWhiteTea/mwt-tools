@@ -1,12 +1,30 @@
 //! What two devices say to each other. Every request uses its own stream:
 //! a length-prefixed JSON header, then raw file bytes where there are any.
 
+use iroh::EndpointId;
 use iroh::endpoint::{RecvStream, SendStream};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 /// Paired devices talk on this protocol, new ones only on `PAIR_ALPN`.
 pub const LINK_ALPN: &[u8] = b"mwt-tools/link/1";
 pub const PAIR_ALPN: &[u8] = b"mwt-tools/pair/1";
+
+/// The protocol name with the device it is meant for, "mwt-tools/link/1/<id>".
+///
+/// The addresses that we try can belong to another device by now, or, behind
+/// a shared internet address, even to ourselves. Any answer from there would
+/// end the whole attempt. This way such a device can see that it is not meant
+/// and stay silent.
+pub fn alpn_for(protocol: &[u8], id: EndpointId) -> Vec<u8> {
+    [protocol, b"/", id.to_string().as_bytes()].concat()
+}
+
+/// `names` are the protocols that an incoming connection asks for.
+pub fn meant_for(own: EndpointId, names: &[Vec<u8>]) -> bool {
+    let mut targets = names.iter().filter(|n| [LINK_ALPN, PAIR_ALPN].iter().any(|p| n.len() > p.len() && n.starts_with(p))).peekable();
+    // Older versions do not name a device.
+    targets.peek().is_none() || targets.any(|n| n.ends_with(own.to_string().as_bytes()))
+}
 
 const MAX_PAIR_REQUEST: usize = 16 * 1024;
 const MAX_REQUEST: usize = 8 * 1024 * 1024;

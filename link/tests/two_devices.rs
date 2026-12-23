@@ -55,12 +55,16 @@ impl Device {
     }
 
     async fn link(kind: Kind, secret_key: [u8; 32], dir: &tempfile::TempDir, host: &TestHost) -> Link {
+        Self::link_on(0, kind, secret_key, dir, host).await
+    }
+
+    async fn link_on(port: u16, kind: Kind, secret_key: [u8; 32], dir: &tempfile::TempDir, host: &TestHost) -> Link {
         let config = Config {
             settings: Settings { name: format!("{kind:?}"), inbox: dir.path().join("inbox"), ask_above: ASK_ABOVE },
             kind,
             secret_key,
             store: dir.path().join("peers.json"),
-            port: 0,
+            port,
         };
         Link::start(config, host.clone()).await.unwrap()
     }
@@ -376,4 +380,28 @@ async fn searches_in_subfolders() {
     assert_eq!(names(phone.link.search(id, &root, "istanbul", true).await.unwrap()).len(), 3);
     assert!(phone.link.search(id, "/etc", "a", false).await.is_err());
     assert!(phone.link.search(id, &root, " ", false).await.is_err());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn other_devices_at_an_old_address_do_not_get_in_the_way() {
+    let (pc, phone, other) = (Device::new(Kind::Pc).await, Device::new(Kind::Phone).await, Device::new(Kind::Phone).await);
+    pair(&pc, &phone, &Finger::new()).await.unwrap();
+    // The stranger's address, found by pairing with it from a throwaway device.
+    let helper = Device::new(Kind::Pc).await;
+    pair(&helper, &other, &Finger::new()).await.unwrap();
+    let mut wrong: Vec<_> = helper.link.peers()[0].addrs.clone();
+    // The phone itself, as happens behind a shared internet address.
+    let own = std::net::UdpSocket::bind("0.0.0.0:0").unwrap().local_addr().unwrap().port();
+    wrong.push((Ipv4Addr::LOCALHOST, own).into());
+
+    phone.link.stop().await;
+    let file = phone.dir.path().join("peers.json");
+    let mut saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    let addrs = saved["peers"][0]["addrs"].as_array_mut().unwrap();
+    addrs.splice(0..0, wrong.iter().map(|a| a.to_string().into()));
+    std::fs::write(&file, saved.to_string()).unwrap();
+    let again = Device::link_on(own, Kind::Phone, phone.key, &phone.dir, &phone.host).await;
+    for _ in 0..3 {
+        again.ping(pc.link.id()).await.unwrap();
+    }
 }
