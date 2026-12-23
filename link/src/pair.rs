@@ -127,7 +127,7 @@ impl Link {
         while open() {
             for ip in self.0.host.neighbours() {
                 let nobody = EndpointAddr::new(iroh::SecretKey::generate().public()).with_ip_addr(SocketAddr::new(ip, PORT));
-                let _ = tokio::time::timeout(Duration::from_secs(1), self.0.endpoint.connect(nobody, PAIR_ALPN)).await;
+                let _ = tokio::time::timeout(Duration::from_secs(1), crate::connect(&self.0.endpoint, nobody, PAIR_ALPN)).await;
             }
             tokio::time::sleep(Duration::from_secs(5)).await;
         }
@@ -201,7 +201,7 @@ impl Link {
                 addr = addr.with_relay_url(url);
             }
             let work = async {
-                let conn = self.0.endpoint.connect(addr, PAIR_ALPN).await.map_err(|_| FAILED)?;
+                let conn = crate::connect(&self.0.endpoint, addr, PAIR_ALPN).await.ok_or(FAILED)?;
                 let (mut send, mut recv) = conn.open_bi().await.map_err(proto::wire)?;
                 let request = PairRequest {
                     secret: invite.secret.clone(),

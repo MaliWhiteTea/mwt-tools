@@ -21,7 +21,7 @@ use iroh_base::CustomAddr;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::{Notify, mpsc};
 
-use crate::proto::LINK_ALPN;
+use crate::proto::{LINK_ALPN, alpn_for};
 use crate::{CODE_BYE, Conn, Event, Link};
 
 /// Any number works, as only our own apps see it.
@@ -184,8 +184,8 @@ impl Cable {
             .max_idle_timeout(Some(Duration::from_secs(15).try_into().expect("small number")))
             .build();
         let endpoint = Endpoint::builder(presets::Minimal)
+            .alpns(vec![alpn_for(LINK_ALPN, key.public()), LINK_ALPN.to_vec()])
             .secret_key(key)
-            .alpns(vec![LINK_ALPN.to_vec()])
             .relay_mode(RelayMode::Disabled)
             .clear_ip_transports()
             .add_custom_transport(Arc::new(transport))
@@ -285,7 +285,7 @@ impl Link {
     async fn dial_cable(&self, cable: &Cable, n: u64) -> Option<Arc<Conn>> {
         for peer in self.peers().into_iter().filter(|p| p.kind != self.0.kind) {
             let to = EndpointAddr::new(peer.id).with_addrs([TransportAddr::Custom(addr(n))]);
-            let Ok(Ok(conn)) = tokio::time::timeout(DIAL, cable.endpoint.connect(to, LINK_ALPN)).await else { continue };
+            let Ok(Some(conn)) = tokio::time::timeout(DIAL, crate::connect(&cable.endpoint, to, LINK_ALPN)).await else { continue };
             let conn = self.adopt(conn, true);
             if self.greet(&conn).await.is_ok() {
                 return Some(conn);
