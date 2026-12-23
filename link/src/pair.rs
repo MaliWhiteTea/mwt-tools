@@ -143,8 +143,10 @@ impl Link {
         let work = async {
             let (mut send, mut recv) = conn.accept_bi().await.map_err(proto::wire)?;
             let request = proto::receive_pairing(&mut recv).await?;
+            let about = request.about.clone();
             let reply = match self.check_pairing(id, request) {
                 Ok(name) => {
+                    self.learn_relay(&about).await;
                     self.0.host.event(Event::Peers);
                     self.0.host.event(Event::Paired { name });
                     Reply::Hello { about: self.about() }

@@ -54,7 +54,7 @@ pub struct About {
     pub addrs: Vec<std::net::SocketAddr>,
     /// The device is on mobile data right now.
     pub metered: bool,
-    /// Computers tell their phones which relay to use.
+    /// Lets a newly paired device use the same relay.
     pub relay: Option<Relay>,
 }
 

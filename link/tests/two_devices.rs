@@ -341,3 +341,17 @@ async fn a_computer_manages_the_phone_but_not_the_other_way() {
     assert!(matches!(r, Outcome::Done { copied: 0, .. }), "{r:?}");
     assert!(pc.host.root.join("önemli.txt").exists());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_computer_learns_the_relay_from_the_phone() {
+    let (old, new, phone) = (Device::new(Kind::Pc).await, Device::new(Kind::Pc).await, Device::new(Kind::Phone).await);
+    // Nothing listens there, which must not get in the way.
+    let relay = Relay { url: "https://127.0.0.1:1/".into(), token: Some("x".into()) };
+    old.link.set_relay(Some(relay.clone())).await.unwrap();
+    let finger = Finger::new();
+    pair(&old, &phone, &finger).await.unwrap();
+    assert_eq!(phone.link.relay(), Some(relay.clone()));
+    pair(&new, &phone, &finger).await.unwrap();
+    assert_eq!(new.link.relay(), Some(relay.clone()));
+    assert_eq!(phone.link.relay(), Some(relay));
+}

@@ -285,7 +285,7 @@ impl Link {
             kind: inner.kind,
             addrs: self.own_addrs(),
             metered: inner.host.metered(),
-            relay: (inner.kind == Kind::Pc).then(|| inner.store.relay()).flatten(),
+            relay: inner.store.relay(),
         }
     }
 
@@ -298,7 +298,17 @@ impl Link {
         if self.0.store.seen(id, &about.name, &about.addrs).unwrap_or(false) {
             self.0.host.event(Event::Peers);
         }
-        if self.0.kind == Kind::Phone && about.kind == Kind::Pc && about.relay.is_some() {
+        self.learn_relay(about).await;
+    }
+
+    /// Phones follow their computer. A computer without a relay, such as a
+    /// newly installed one, takes the one that the phone already uses.
+    pub(crate) async fn learn_relay(&self, about: &About) {
+        let follow = match self.0.kind {
+            Kind::Phone => about.kind == Kind::Pc,
+            Kind::Pc => about.kind == Kind::Phone && self.relay().is_none(),
+        };
+        if follow && about.relay.is_some() {
             let _ = self.set_relay(about.relay.clone()).await;
         }
     }

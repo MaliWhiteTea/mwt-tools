@@ -187,7 +187,7 @@ Cihazlar farklı ağlardayken birbirini bir ara sunucuyla bulur. Kendi Ubuntu su
 ./relay/install.sh ornek.com
 ```
 
-nginx, certbot ve ufw kurulu olmalıdır; betik var olan sitelere dokunmaz. Bitince adresi ve erişim anahtarını **Cihazlarım › Ayarlar › Ara sunucu** bölümüne yaz. Telefon ayarı bilgisayardan kendisi alır.
+nginx, certbot ve ufw kurulu olmalıdır; betik var olan sitelere dokunmaz. Bitince adresi ve erişim anahtarını **Cihazlarım › Ayarlar › Ara sunucu** bölümüne yaz. Telefon ayarı bilgisayardan, sonradan eşlediğin yeni bir bilgisayar da telefondan kendisi alır.
 
 Ara sunucu dosyaların içeriğini göremez. Bağlanan cihazların IP adreslerini, bağlantı zamanını ve aktarılan veri miktarını görebilir.
 
