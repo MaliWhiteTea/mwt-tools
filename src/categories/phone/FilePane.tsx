@@ -2,7 +2,7 @@ import { ReactNode, useLayoutEffect, useRef, useState } from "react";
 import { FileIcon, FolderIcon, RefreshIcon, UpIcon } from "../../components/Icons";
 import { Entry } from "./api";
 import { formatDate, formatSize } from "./format";
-import { Pane, SortKey } from "./usePane";
+import { contains, Pane, SortKey } from "./usePane";
 
 /** Must match the height of .file-row in phone.css. */
 const ROW = 34;
@@ -43,7 +43,7 @@ export function FilePane({ title, pane, locked, tools, footer, empty }: Props) {
   const crumbs: { name: string; path: string }[] = [];
   if (path && place) {
     crumbs.push(place);
-    let at = place.path === "/" ? "" : place.path;
+    let at = place.path.replace(/\/$/, "");
     for (const part of path.slice(at.length).split("/").filter(Boolean)) {
       at += `/${part}`;
       crumbs.push({ name: part, path: at });
@@ -169,8 +169,11 @@ export function FilePane({ title, pane, locked, tools, footer, empty }: Props) {
 
 /** Leaving "İndirilenler" upwards should lead to the home folder, not stop. */
 function upFrom(path: string, places: { path: string }[]) {
-  const parent = path.slice(0, path.lastIndexOf("/")) || "/";
-  return path !== "/" && places.some((p) => p.path === "/" || p.path === parent) ? parent : undefined;
+  if (path.endsWith("/")) return undefined;
+  const cut = path.slice(0, path.lastIndexOf("/"));
+  // "/home" is inside "/", "C:/Users" is inside "C:/".
+  const parent = cut.includes("/") ? cut : `${cut}/`;
+  return places.some((p) => contains(p.path, parent)) ? parent : undefined;
 }
 
 function Row(props: {

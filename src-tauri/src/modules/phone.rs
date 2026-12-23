@@ -1,11 +1,14 @@
-//! Phone category (Linux only): browse an Android phone over adb, copy files
-//! both ways, and delete, rename or create folders on the phone.
+//! Phone category (Linux and Windows): browse an Android phone over adb, copy
+//! files both ways, and delete, rename or create folders on the phone.
+//!
+//! Paths on this computer use "/" everywhere, also on Windows ("C:/Users/x"),
+//! where every file API accepts it.
 
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::Write;
 use std::net::{Shutdown, TcpStream};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, UNIX_EPOCH};
@@ -16,8 +19,9 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use crate::adb::{self, Device, Sync, quote};
 
 const CANCELLED: &str = "İptal edildi.";
-/// Longest script sent to the phone in one go.
-const MAX_SCRIPT: usize = 30_000;
+/// Longest script sent to the phone in one go. Windows limits a whole command
+/// line to 32767 characters, and quoting makes it longer.
+const MAX_SCRIPT: usize = if cfg!(windows) { 15_000 } else { 30_000 };
 /// New files above this size are written under a temporary name first, so a
 /// pulled cable does not leave a half file that looks complete.
 const STAGE_ABOVE: u64 = 8 * 1024 * 1024;
@@ -65,6 +69,35 @@ fn split_parent(path: &str) -> (&str, &str) {
     path.rsplit_once('/').unwrap_or(("", path))
 }
 
+/// A path on this computer, written with "/".
+fn local_path(path: &str) -> String {
+    if cfg!(windows) { path.replace('\\', "/") } else { path.to_string() }
+}
+
+/// Phones allow names that Windows does not. "12:30.jpg" would even be written
+/// into a hidden stream of a file called "12", so such names must be changed.
+fn windows_name(name: &str) -> String {
+    let mut out: String = name
+        .chars()
+        .map(|c| if c < ' ' || "<>:\"/\\|?*".contains(c) { '_' } else { c })
+        .collect();
+    if out.ends_with(['.', ' ']) {
+        out.pop();
+        out.push('_');
+    }
+    let stem = out.split('.').next().unwrap_or("").trim_end().to_uppercase();
+    let numbered = |p: &str| {
+        stem.strip_prefix(p).is_some_and(|n| {
+            let mut n = n.chars();
+            matches!((n.next(), n.next()), (Some('1'..='9' | '¹' | '²' | '³'), None))
+        })
+    };
+    if matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$") || numbered("COM") || numbered("LPT") {
+        out.insert(0, '_');
+    }
+    out
+}
+
 /// "foto.jpg" -> "foto (2).jpg"
 fn numbered(path: &str, n: u32) -> String {
     let (dir, name) = split_parent(path);
@@ -105,6 +138,7 @@ pub struct Entry {
     size: u64,
     /// Seconds since 1970.
     mtime: i64,
+    hidden: bool,
 }
 
 struct Stat {
@@ -159,6 +193,7 @@ fn list_phone(serial: &str, path: &str) -> Result<Vec<Entry>, String> {
             let name = s.path.trim_start_matches("./").to_string();
             Entry {
                 path: format!("{path}/{name}"),
+                hidden: name.starts_with('.'),
                 name,
                 is_dir: s.mode & S_IFMT == S_IFDIR,
                 size: s.size,
@@ -175,15 +210,31 @@ fn mtime_of(meta: &fs::Metadata) -> i64 {
         .map_or(0, |d| d.as_secs() as i64)
 }
 
+#[cfg(windows)]
+fn is_hidden(name: &str, meta: &fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
+    name.starts_with('.') || meta.file_attributes() & FILE_ATTRIBUTE_HIDDEN != 0
+}
+
+#[cfg(not(windows))]
+fn is_hidden(name: &str, _: &fs::Metadata) -> bool {
+    name.starts_with('.')
+}
+
 fn list_local(path: &str) -> Result<Vec<Entry>, String> {
     let dir = fs::read_dir(path).map_err(|e| format!("Klasör açılamadı: {e}"))?;
     Ok(dir
         .flatten()
         .filter_map(|e| {
-            let meta = fs::metadata(e.path()).ok()?;
+            // On Windows this comes with the listing, so big folders open fast.
+            let own = e.metadata().ok()?;
+            let meta = if own.is_symlink() { fs::metadata(e.path()).ok()? } else { own.clone() };
+            let name = e.file_name().into_string().ok()?;
             Some(Entry {
-                name: e.file_name().into_string().ok()?,
-                path: e.path().to_str()?.to_string(),
+                hidden: is_hidden(&name, &own),
+                name,
+                path: local_path(e.path().to_str()?),
                 is_dir: meta.is_dir(),
                 size: meta.len(),
                 mtime: mtime_of(&meta),
@@ -226,7 +277,11 @@ fn expand_phone(serial: &str, sources: &[String]) -> Result<(Vec<Item>, Vec<Stri
                 continue;
             }
             items.push(Item {
-                rel: s.path[parent..].to_string(),
+                rel: if cfg!(windows) {
+                    s.path[parent..].split('/').map(windows_name).collect::<Vec<_>>().join("/")
+                } else {
+                    s.path[parent..].to_string()
+                },
                 is_dir: kind == S_IFDIR,
                 size: if kind == S_IFDIR { 0 } else { s.size },
                 mtime: s.mtime,
@@ -510,6 +565,7 @@ impl Op<'_> {
                     return Err("Kopyalanan boyut telefondakiyle aynı değil.".into());
                 }
             }
+            drop(file);
             fs::rename(&temp, &job.target).map_err(write_err)
         })();
         if result.is_err() {
@@ -808,9 +864,39 @@ pub async fn phone_places(serial: String) -> Result<Vec<Place>, String> {
 }
 
 #[tauri::command]
-pub async fn local_places(app: AppHandle) -> Vec<Place> {
+pub async fn local_places(app: AppHandle) -> Result<Vec<Place>, String> {
+    blocking(move || Ok(find_local_places(&app))).await
+}
+
+/// Folders where drives and USB sticks show up.
+#[cfg(windows)]
+fn drives() -> Vec<Place> {
+    unsafe extern "system" {
+        fn SetErrorMode(mode: u32) -> u32;
+    }
+    const SEM_FAILCRITICALERRORS: u32 = 1;
+    // Without this, Windows shows a "no disk in the drive" window for every
+    // empty card reader.
+    unsafe { SetErrorMode(SEM_FAILCRITICALERRORS) };
+    ('C'..='Z')
+        .map(|c| Place { name: format!("{c}: sürücüsü"), path: format!("{c}:/") })
+        .filter(|p| Path::new(&p.path).is_dir())
+        .collect()
+}
+
+#[cfg(not(windows))]
+fn drives() -> Vec<Place> {
+    let sticks = std::env::var("USER").map(|u| format!("/run/media/{u}")).ok().filter(|p| Path::new(p).is_dir());
+    sticks
+        .map(|path| Place { name: "Takılı diskler".into(), path })
+        .into_iter()
+        .chain([Place { name: "Tüm bilgisayar".into(), path: "/".into() }])
+        .collect()
+}
+
+fn find_local_places(app: &AppHandle) -> Vec<Place> {
     let p = app.path();
-    let mut places: Vec<Place> = [
+    [
         ("Ev", p.home_dir()),
         ("İndirilenler", p.download_dir()),
         ("Masaüstü", p.desktop_dir()),
@@ -820,12 +906,10 @@ pub async fn local_places(app: AppHandle) -> Vec<Place> {
     ]
     .into_iter()
     .filter_map(|(name, dir)| Some((name, dir.ok()?)))
-    .chain(std::env::var("USER").ok().map(|u| ("Takılı diskler", PathBuf::from("/run/media").join(u))))
     .filter(|(_, dir)| dir.is_dir())
-    .map(|(name, dir)| Place { name: name.into(), path: dir.to_string_lossy().into_owned() })
-    .collect();
-    places.push(Place { name: "Tüm bilgisayar".into(), path: "/".into() });
-    places
+    .map(|(name, dir)| Place { name: name.into(), path: local_path(&dir.to_string_lossy()) })
+    .chain(drives())
+    .collect()
 }
 
 #[tauri::command]
@@ -899,6 +983,7 @@ pub async fn phone_delete(
     blocking(move || {
         let emit = |p| drop(app.emit("phone-progress", p));
         let op = Op { serial: &serial, control: &busy.0, emit: &emit };
+        let backup_dir = backup_dir.map(|d| local_path(&d));
         let result = op.delete(&paths, backup_dir.as_deref().map(Path::new));
         if let Some(p) = paths.first() {
             refresh_gallery(&serial, p);

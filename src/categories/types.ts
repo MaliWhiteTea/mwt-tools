@@ -1,4 +1,5 @@
 import { ComponentType, ReactNode } from "react";
+import { Platform } from "../platform";
 
 /**
  * A tool category shown on the home screen.
@@ -12,6 +13,6 @@ export interface Category {
   icon: ReactNode;
   /** Rendered when the user opens the category. Omit to show "Yakında". */
   component?: ComponentType;
-  /** Hide the category on other systems. */
-  linuxOnly?: boolean;
+  /** Show the category only on these systems. Omit to show it everywhere. */
+  platforms?: Platform[];
 }

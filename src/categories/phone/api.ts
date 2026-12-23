@@ -24,6 +24,7 @@ export interface Entry {
   size: number;
   /** Seconds since 1970. */
   mtime: number;
+  hidden: boolean;
 }
 
 export interface Progress {

@@ -94,6 +94,7 @@
 .no-phone h2 { margin: 0 0 var(--space-3); font-size: 18px; }
 .no-phone ol { margin: 0; padding-left: var(--space-5); }
 .no-phone li { margin-bottom: var(--space-2); }
+.driver-help summary { cursor: pointer; color: var(--accent); }
 
 .job-bar { display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-3) var(--space-4); }
 .job-line { display: flex; align-items: center; gap: var(--space-3); min-width: 0; }

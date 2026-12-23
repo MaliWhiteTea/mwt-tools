@@ -9,5 +9,5 @@ export const phoneCategory: Category = {
   description: "Android telefonla bilgisayar arasında USB kablosuyla dosya kopyala.",
   icon: createElement(PhoneIcon),
   component: PhoneTool,
-  linuxOnly: true,
+  platforms: ["linux", "windows"],
 };

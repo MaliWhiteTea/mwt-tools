@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { BackIcon } from "../../components/Icons";
+import { platform, shownPath } from "../../platform";
 import {
   Device,
   Direction,
@@ -118,7 +119,7 @@ export function PhoneTool() {
   async function remove(folder: string | null) {
     if (!serial) return;
     const paths = phone.selection.map((e) => e.path);
-    const backup = folder && `${folder.replace(/\/$/, "")}/telefon-yedek-${stamp()}`;
+    const backup = folder && shownPath(`${folder.replace(/[\\/]$/, "")}/telefon-yedek-${stamp()}`);
     setDialog(null);
     setJob({ kind: "running", label: backup ? "Önce yedekleniyor" : "Siliniyor", progress: null });
     try {
@@ -208,7 +209,7 @@ export function PhoneTool() {
       {dialog === "delete" && serial && phone.selection.length > 0 && (
         <DeleteDialog
           entries={phone.selection}
-          defaultFolder={`${home}/Telefon Yedekleri`}
+          defaultFolder={shownPath(`${home}/Telefon Yedekleri`)}
           onDelete={remove}
           onClose={() => setDialog(null)}
         />
@@ -303,7 +304,12 @@ function NoPhone({ status, device, error }: { status: PhoneStatus | null; device
     body = <p className="error">{error}</p>;
   } else if (status && !status.adbInstalled) {
     title = "adb kurulu değil";
-    body = (
+    body = platform === "windows" ? (
+      <p>
+        <code>adb.exe</code> uygulamayla birlikte gelir ama bulunamadı. Uygulamayı yeniden kur. Antivirüs programı
+        dosyayı karantinaya almış da olabilir.
+      </p>
+    ) : (
       <p>
         Telefonla konuşmak için <code>android-tools</code> paketi gerekir. Terminalde şunu çalıştır:
         <br />
@@ -350,6 +356,23 @@ function NoPhone({ status, device, error }: { status: PhoneStatus | null; device
       <h2>{title}</h2>
       {body}
       {status?.adbInstalled && !device && <p className="muted">Bağlandığında burası kendiliğinden açılır.</p>}
+      {platform === "windows" && status?.adbInstalled && !device && !error && (
+        <details className="driver-help">
+          <summary>Bunları yaptım ama telefon görünmüyor</summary>
+          <p>
+            Önce başka bir kablo dene, bazı kablolar yalnızca şarj eder. Yine görünmüyorsa Windows'ta telefonun USB
+            sürücüsü eksik olabilir:
+          </p>
+          <ol>
+            <li>
+              <strong>Ayarlar › Windows Update › Gelişmiş seçenekler › İsteğe bağlı güncellemeler</strong> bölümünde
+              telefonunla ilgili bir sürücü varsa kur.
+            </li>
+            <li>Yoksa telefonunun markasının sitesinden "USB driver" indirip kur.</li>
+            <li>Kabloyu çıkarıp tekrar tak.</li>
+          </ol>
+        </details>
+      )}
     </div>
   );
 }

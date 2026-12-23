@@ -4,12 +4,12 @@
 //! To add a new category, create a module there and register its
 //! commands in `invoke_handler` below.
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 mod adb;
 mod ffmpeg;
 mod modules;
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 use modules::phone;
 use modules::video;
 
@@ -18,7 +18,7 @@ pub fn run() {
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(video::ExportState::default());
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     let builder = builder.manage(phone::PhoneState::default());
     builder
         .invoke_handler(tauri::generate_handler![
@@ -26,27 +26,27 @@ pub fn run() {
             video::probe_video,
             video::export_video,
             video::cancel_export,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", windows))]
             phone::phone_status,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", windows))]
             phone::phone_places,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", windows))]
             phone::local_places,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", windows))]
             phone::phone_list,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", windows))]
             phone::local_list,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", windows))]
             phone::photo_bytes,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", windows))]
             phone::phone_transfer,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", windows))]
             phone::phone_delete,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", windows))]
             phone::phone_rename,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", windows))]
             phone::phone_mkdir,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", windows))]
             phone::phone_cancel,
         ])
         .run(tauri::generate_context!())

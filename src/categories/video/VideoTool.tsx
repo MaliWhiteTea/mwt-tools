@@ -2,6 +2,7 @@ import { convertFileSrc } from "@tauri-apps/api/core";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { useEffect, useRef, useState } from "react";
 import { MuteIcon, VolumeIcon } from "../../components/Icons";
+import { platform } from "../../platform";
 import {
   cancelExport,
   exportVideo,
@@ -147,7 +148,14 @@ export function VideoTool() {
     <div className="video-tool">
       {ffmpeg && !ffmpeg.available && (
         <div className="panel notice error">
-          FFmpeg bulunamadı. Kaydetmek için FFmpeg gerekli. Arch Linux: <code>sudo pacman -S ffmpeg</code>
+          FFmpeg bulunamadı. Kaydetmek için FFmpeg gerekli.{" "}
+          {platform === "windows" ? (
+            "Uygulamayla birlikte gelir, uygulamayı yeniden kurmayı dene."
+          ) : (
+            <>
+              Arch Linux: <code>sudo pacman -S ffmpeg</code>
+            </>
+          )}
         </div>
       )}
 
@@ -174,11 +182,15 @@ export function VideoTool() {
               {previewError ? (
                 <div className="preview-error">
                   <p>Önizleme oynatılamadı.</p>
-                  <p className="muted">
-                    Linux'ta video oynatmak için GStreamer eklentileri gerekir:
-                    <br />
-                    <code>sudo pacman -S gst-plugins-good gst-plugins-bad gst-libav</code>
-                  </p>
+                  {platform === "windows" ? (
+                    <p className="muted">Windows bu video biçimini uygulama içinde oynatamıyor.</p>
+                  ) : (
+                    <p className="muted">
+                      Linux'ta video oynatmak için GStreamer eklentileri gerekir:
+                      <br />
+                      <code>sudo pacman -S gst-plugins-good gst-plugins-bad gst-libav</code>
+                    </p>
+                  )}
                   <p className="muted">Kaydetme yine de çalışır.</p>
                 </div>
               ) : (

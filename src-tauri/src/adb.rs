@@ -11,15 +11,19 @@ use std::process::{Command, Stdio};
 
 use serde::Serialize;
 
+use crate::ffmpeg::{command, find_tool};
+
 /// Largest DATA block the sync protocol allows.
 const CHUNK: usize = 64 * 1024;
 
+/// An adb the user installed comes first: two different versions would keep
+/// restarting each other's server. The Windows build ships its own as a fallback.
 pub fn find_adb() -> Option<PathBuf> {
-    which::which("adb").ok()
+    which::which("adb").ok().or_else(|| find_tool("adb"))
 }
 
 fn adb() -> Result<Command, String> {
-    let mut cmd = Command::new(find_adb().ok_or("adb bulunamadı. Kurmak için: sudo pacman -S android-tools")?);
+    let mut cmd = command(&find_adb().ok_or("adb bulunamadı.")?);
     cmd.stdin(Stdio::null());
     Ok(cmd)
 }
@@ -90,6 +94,18 @@ pub fn quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', r"'\''"))
 }
 
+/// adb.exe writes its output in text mode, which turns every "\n" into "\r\n".
+fn undo_crlf(out: Vec<u8>) -> Vec<u8> {
+    let mut fixed = Vec::with_capacity(out.len());
+    for b in out {
+        if b == b'\n' && fixed.last() == Some(&b'\r') {
+            fixed.pop();
+        }
+        fixed.push(b);
+    }
+    fixed
+}
+
 pub struct ShellOutput {
     pub code: i32,
     pub stdout: Vec<u8>,
@@ -104,7 +120,7 @@ pub fn shell_raw(serial: &str, script: &str) -> Result<ShellOutput, String> {
         .map_err(|e| e.to_string())?;
     Ok(ShellOutput {
         code: out.status.code().unwrap_or(-1),
-        stdout: out.stdout,
+        stdout: if cfg!(windows) { undo_crlf(out.stdout) } else { out.stdout },
         stderr: friendly(&String::from_utf8_lossy(&out.stderr)),
     })
 }
@@ -293,6 +309,11 @@ mod tests {
         assert_eq!(states, [Ready, Unauthorized, NoPermission, Offline]);
         assert_eq!(got[0].model, "Pixel 8");
         assert_eq!(got[1].model, "DEF456");
+    }
+
+    #[test]
+    fn text_mode_output_is_restored() {
+        assert_eq!(undo_crlf(b"a/\r\nb\rc/\n\r\r\n".to_vec()), b"a/\nb\rc/\n\r\n");
     }
 
     #[test]
