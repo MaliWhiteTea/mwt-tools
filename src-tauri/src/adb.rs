@@ -5,7 +5,7 @@
 //! progress on a terminal, and one connection can carry many files.
 
 use std::io::{Read, Write};
-use std::net::TcpStream;
+use std::net::{SocketAddr, TcpStream};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
@@ -34,7 +34,7 @@ fn friendly(msg: &str) -> String {
     if m.contains("unauthorized") {
         "Telefon bu bilgisayara henüz izin vermedi.".into()
     } else if m.contains("not found") && m.contains("device") || m.contains("no devices") || m.contains("offline") {
-        "Telefonla bağlantı kesildi. Kabloyu kontrol et.".into()
+        "Telefonla bağlantı kesildi. Kabloyu ya da kablosuz bağlantıyı kontrol et.".into()
     } else {
         m.to_string()
     }
@@ -55,6 +55,8 @@ pub struct Device {
     pub serial: String,
     pub model: String,
     pub state: DeviceState,
+    /// Connected through the network, so the serial is an address.
+    pub wireless: bool,
 }
 
 pub fn devices() -> Result<Vec<Device>, String> {
@@ -63,6 +65,29 @@ pub fn devices() -> Result<Vec<Device>, String> {
         return Err(friendly(&String::from_utf8_lossy(&out.stderr)));
     }
     Ok(parse_devices(&String::from_utf8_lossy(&out.stdout)))
+}
+
+/// Run a short adb command and return everything it printed.
+pub fn run(args: &[&str]) -> Result<String, String> {
+    let out = adb()?.args(args).output().map_err(|e| e.to_string())?;
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    if out.status.success() { Ok(text) } else { Err(friendly(&text)) }
+}
+
+pub fn connect(address: &str) -> Result<(), String> {
+    let text = run(&["connect", address])?;
+    // Older versions report failure only in the text. A phone that still has
+    // to allow this computer "fails to authenticate" but stays connected.
+    if text.contains("connected to") || text.contains("failed to authenticate") {
+        Ok(())
+    } else {
+        Err(friendly(&text))
+    }
+}
+
+/// Forget a network connection. It is fine if there is none.
+pub fn disconnect(address: &str) {
+    let _ = run(&["disconnect", address]);
 }
 
 fn parse_devices(text: &str) -> Vec<Device> {
@@ -84,7 +109,8 @@ fn parse_devices(text: &str) -> Vec<Device> {
                 .split_whitespace()
                 .find_map(|w| w.strip_prefix("model:"))
                 .map_or_else(|| serial.to_string(), |m| m.replace('_', " "));
-            Some(Device { serial: serial.into(), model, state })
+            let wireless = serial.parse::<SocketAddr>().is_ok();
+            Some(Device { serial: serial.into(), model, state, wireless })
         })
         .collect()
 }
@@ -289,7 +315,7 @@ impl Sync {
 }
 
 fn lost() -> String {
-    "Telefonla bağlantı kesildi. Kabloyu kontrol et.".into()
+    "Telefonla bağlantı kesildi. Kabloyu ya da kablosuz bağlantıyı kontrol et.".into()
 }
 
 #[cfg(test)]
@@ -302,11 +328,13 @@ mod tests {
             ABC123                 device usb:1-2 product:x model:Pixel_8 device:y transport_id:2\n\
             DEF456                 unauthorized usb:1-3 transport_id:3\n\
             GHI789                 no permissions (user in plugdev group; are your udev rules wrong?); see [http://x] usb:1-4\n\
-            JKL012                 offline usb:1-5\n\n";
+            JKL012                 offline usb:1-5\n\
+            10.0.0.1:5555          device product:x model:Pixel_8 device:y transport_id:6\n\n";
         let got = parse_devices(text);
         let states: Vec<_> = got.iter().map(|d| d.state).collect();
         use DeviceState::*;
-        assert_eq!(states, [Ready, Unauthorized, NoPermission, Offline]);
+        assert_eq!(states, [Ready, Unauthorized, NoPermission, Offline, Ready]);
+        assert_eq!(got.iter().map(|d| d.wireless).collect::<Vec<_>>(), [false, false, false, false, true]);
         assert_eq!(got[0].model, "Pixel 8");
         assert_eq!(got[1].model, "DEF456");
     }

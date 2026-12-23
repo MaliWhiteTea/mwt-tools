@@ -18,6 +18,9 @@ use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::adb::{self, Device, Sync, quote};
 
+#[path = "phone_wifi.rs"]
+pub mod wifi;
+
 const CANCELLED: &str = "İptal edildi.";
 /// Longest script sent to the phone in one go. Windows limits a whole command
 /// line to 32767 characters, and quoting makes it longer.

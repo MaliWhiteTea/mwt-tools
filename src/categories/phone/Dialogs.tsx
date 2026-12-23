@@ -1,6 +1,7 @@
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { FormEvent, ReactNode, useEffect, useRef, useState } from "react";
-import { Entry, OnConflict } from "./api";
+import { Device, Entry, OnConflict } from "./api";
+import { Wifi } from "./wifi";
 
 function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
   const ref = useRef<HTMLDialogElement>(null);
@@ -94,6 +95,50 @@ export function ConflictDialog(props: {
         <button className="primary" onClick={() => props.onChoose("keepBoth")}>
           İkisini de tut
         </button>
+      </div>
+    </Modal>
+  );
+}
+
+export function WifiDialog({ device, wifi, onOpen, onCloseAccess, onClose }: {
+  device: Device;
+  wifi: Wifi;
+  onOpen: () => void;
+  onCloseAccess: () => void;
+  onClose: () => void;
+}) {
+  const mayBeOpen = device.wireless || wifi.phone?.id === device.serial;
+  return (
+    <Modal title={device.wireless ? "Kablosuz bağlantı açık" : "Kablosuz bağlantı"} onClose={onClose}>
+      {device.wireless ? (
+        <p>Kapatırsan telefon ağdan erişime kapanır. Yeniden açmak için bir kez kablo takman gerekir.</p>
+      ) : (
+        <>
+          <p>
+            Bilgisayar telefonun hotspot'una bağlı olmalı ya da ikisi aynı Wi-Fi ağında olmalı. Bağlandıktan sonra
+            kabloyu çıkarabilirsin.
+          </p>
+          <p>Telefon yeniden başlayınca kablosuz kapanır. Tekrar açmak için bir kez kablo gerekir.</p>
+        </>
+      )}
+      <p className="muted">
+        Açıkken telefon ağdan gelen bağlantıları dinler. Yalnızca telefonda izin verdiğin bilgisayarlar girebilir, ama
+        dosyalar ayrıca şifrelenmeden gider. Başkalarının da kullandığı ağlarda işin bitince kapat.
+      </p>
+      {wifi.error && <p className="error">{wifi.error}</p>}
+      {wifi.task && <p role="status">{wifi.task === "close" ? "Kapatılıyor…" : "Bağlanıyor. Telefonda soru çıkarsa izin ver…"}</p>}
+      <div className="modal-actions">
+        <button onClick={onClose}>Vazgeç</button>
+        {mayBeOpen && (
+          <button className="danger" disabled={!!wifi.task} onClick={onCloseAccess}>
+            Kablosuzu kapat
+          </button>
+        )}
+        {!device.wireless && (
+          <button className="primary" disabled={!!wifi.task} onClick={onOpen}>
+            Kablosuza geç
+          </button>
+        )}
       </div>
     </Modal>
   );

@@ -50,11 +50,12 @@ Uygulama ana ekrandaki **kategorilerden** oluşur. Bir kategoriye tıklayınca o
 
 ### 📱 Telefon (Linux ve Windows)
 
-Android telefonla bilgisayar arasında USB kablosuyla dosya aktarır. Kart macOS'ta görünmez.
+Android telefonla bilgisayar arasında USB kablosuyla ya da kablosuz dosya aktarır. Kart macOS'ta görünmez.
 
 | Özellik | Açıklama |
 | --- | --- |
 | İki panel | Solda bilgisayar, sağda telefon. Dosya ve klasörler iki yönde kopyalanır, orijinali yerinde kalır |
+| Kablosuz bağlantı | Aynı Wi-Fi ağında ya da bilgisayar telefonun hotspot'una bağlıyken. İnternet gerekmez |
 | İlerleme ve iptal | İptal edince yarım dosya kalmaz |
 | Aynı isimli dosyalar | Üzerine yazmadan önce sorar: üzerine yaz, atla ya da ikisini de tut |
 | Telefonda düzenleme | Silme, yeniden adlandırma, yeni klasör |
@@ -145,6 +146,18 @@ Hazır paketler `src-tauri/target/release/bundle/` klasörüne yazılır (Linux'
 3. Bir panelde dosyaları seç (Ctrl ve Shift ile çoklu seçim olur), diğer panelde hedef klasörü aç, ortadaki **Telefona** ya da **Bilgisayara** düğmesine bas.
 4. Telefondaki dosyaları **Yeni klasör**, **Adlandır** ve **Sil** ile düzenle. Silerken yedekleme seçeneği açık gelir, yedekler `~/Telefon Yedekleri` klasörüne yazılır. Telefondan silinen dosyalar çöp kutusuna gitmez.
 
+#### Kablosuz kullanma
+
+1. Bilgisayarı telefonun hotspot'una bağla ya da ikisini aynı Wi-Fi ağına al.
+2. Telefon kabloyla bağlıyken **Kablosuz › Kablosuza geç** düğmesine bas. Bağlanınca kabloyu çıkarabilirsin.
+3. Sonraki açılışlarda **Kablosuz bağlan** yeterlidir, kablo gerekmez. Hotspot'un adresi değişse de uygulama telefonu kendisi bulur.
+4. İşin bitince **Kablosuz › Kablosuzu kapat** ile telefonu ağa kapat.
+
+- Telefon her yeniden başladığında kablosuz kapanır. Tekrar açmak için bir kez kablo gerekir.
+- Ortak Wi-Fi ağında telefonun adresi değişirse yine bir kez kablo gerekir.
+- Kablosuz açıkken telefon 5555 numaralı porttan ağdaki bağlantıları dinler. Yalnızca telefonda izin verdiğin bilgisayarlar girebilir, ama dosyalar ayrıca şifrelenmez. Kafe, okul gibi ortak ağlarda işin bitince kapat.
+- Kablosuz, kablodan yavaştır.
+
 Windows'ta telefon hiç görünmüyorsa önce başka bir kablo dene. Sonra **Windows Update › Gelişmiş seçenekler › İsteğe bağlı güncellemeler** içinde telefon sürücüsü ara, yoksa telefon markasının USB sürücüsünü kur.
 
 ## Proje yapısı
@@ -181,6 +194,7 @@ mwt-tools/
         ├── adb.rs               adb komutları ve dosya aktarım protokolü
         └── modules/
             ├── phone.rs         Telefon: listeleme, kopyalama, yedekli silme
+            ├── phone_wifi.rs    Telefon: kablosuz bağlanma ve kapatma
             └── video.rs         Video bilgisi okuma ve dışa aktarma
 ```
 
@@ -205,6 +219,7 @@ Telefon testi bağlı bir telefon ister ve yalnızca kendi açtığı klasörde 
 
 ```bash
 MWT_TEST_PHONE=<seri-no> cargo test real_phone -- --ignored
+MWT_TEST_PHONE=<seri-no> cargo test real_wifi -- --ignored   # kablosuzu açar, dener ve kapatır
 ```
 
 Her gönderimde GitHub Actions bir Windows makinesinde kurulum dosyasını derler, kurar ve uygulamayı açıp dener. Orada gerçek telefon olmadığı için `tests/fake_phone.py` adb'ye telefon gibi davranır.
@@ -264,7 +279,7 @@ Bu komut adb ve FFmpeg'i indirir, sağlama toplamlarını kontrol eder ve kurulu
 
 - [x] Video: sınırsız hız değiştirme ve ses kapatma
 - [x] Telefon: USB ile dosya aktarımı (Linux ve Windows)
-- [ ] Telefon: Wi-Fi ile bağlantı
+- [x] Telefon: Wi-Fi ya da hotspot ile kablosuz bağlantı
 - [ ] Video: kırpma, format dönüştürme, sıkıştırma
 - [ ] Yeni kategoriler (görsel, PDF, ses, not)
 - [ ] Yerel yapay zekâ desteği (Ollama / llama.cpp ile, yine internetsiz)

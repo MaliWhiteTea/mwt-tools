@@ -48,6 +48,12 @@ pub fn run() {
             phone::phone_mkdir,
             #[cfg(any(target_os = "linux", windows))]
             phone::phone_cancel,
+            #[cfg(any(target_os = "linux", windows))]
+            phone::wifi::phone_wifi_open,
+            #[cfg(any(target_os = "linux", windows))]
+            phone::wifi::phone_wifi_reconnect,
+            #[cfg(any(target_os = "linux", windows))]
+            phone::wifi::phone_wifi_close,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

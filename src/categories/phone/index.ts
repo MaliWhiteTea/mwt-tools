@@ -6,7 +6,7 @@ import { PhoneTool } from "./PhoneTool";
 export const phoneCategory: Category = {
   id: "phone",
   title: "Telefon",
-  description: "Android telefonla bilgisayar arasında USB kablosuyla dosya kopyala.",
+  description: "Android telefonla bilgisayar arasında kabloyla ya da kablosuz dosya kopyala.",
   icon: createElement(PhoneIcon),
   component: PhoneTool,
   platforms: ["linux", "windows"],
