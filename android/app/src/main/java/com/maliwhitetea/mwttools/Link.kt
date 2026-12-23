@@ -126,6 +126,10 @@ object Link : Native.Callbacks {
                 MediaScannerConnection.scanFile(app, arrayOf(e.getString("path")), null, null)
                 Notifications.received(app, e.getString("from"), e.getString("name"))
             }
+            // Deleted files disappear from the gallery this way too.
+            "touched" -> e.getJSONArray("paths").let { p ->
+                MediaScannerConnection.scanFile(app, Array(p.length()) { p.getString(it) }, null, null)
+            }
             "progress" -> transfer.value.let { t ->
                 if (t is Transfer.Running && t.job == e.getLong("job")) {
                     transfer.compareAndSet(t, t.copy(file = e.getString("file"), done = e.getLong("doneBytes"), total = e.getLong("totalBytes")))

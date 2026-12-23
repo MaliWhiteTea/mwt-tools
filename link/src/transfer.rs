@@ -1,5 +1,6 @@
 //! Sending files to a paired device and fetching files from it.
 
+use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
@@ -7,21 +8,83 @@ use std::time::{Duration, Instant};
 
 use iroh::EndpointId;
 use iroh::endpoint::VarInt;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::files::{self, From, Source};
-use crate::proto::{self, Entry, Reply, Request};
+use crate::proto::{self, Amount, Entry, Reply, Request};
 use crate::serve::{blocking, copy_out, save_stream};
 use crate::{ASK_ABOVE, Active, Conn, Event, Link, unexpected};
 
 pub const CANCELLED: &str = "İptal edildi.";
 
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
+#[serde(rename_all = "camelCase")]
+pub enum OnConflict {
+    Ask,
+    Overwrite,
+    Skip,
+    KeepBoth,
+}
+
+/// What the user has already decided.
+#[derive(Clone, Copy, Debug)]
+pub struct Options {
+    pub on_conflict: OnConflict,
+    pub allow_mobile: bool,
+}
+
+/// What to do with each file, given the names that are taken.
+struct Choice {
+    policy: OnConflict,
+    taken: HashSet<String>,
+    used: HashSet<String>,
+    skipped: usize,
+}
+
+impl Choice {
+    fn new(policy: OnConflict, taken: Vec<String>) -> Self {
+        Choice { policy, taken: taken.into_iter().collect(), used: HashSet::new(), skipped: 0 }
+    }
+
+    /// Should this file replace the one that is there? `None` skips it.
+    fn replace(&mut self, name: &str) -> Option<bool> {
+        // Two names that differ only in case can be one file on the other
+        // system, so the second one must not replace the first.
+        let twin = !self.used.insert(name.to_lowercase());
+        match self.policy {
+            _ if !self.taken.contains(name) => Some(false),
+            OnConflict::Skip => {
+                self.skipped += 1;
+                None
+            }
+            policy => Some(policy == OnConflict::Overwrite && !twin),
+        }
+    }
+}
+
+#[derive(Default)]
+struct Tree {
+    files: Vec<(Entry, String)>,
+    /// Parents first.
+    dirs: Vec<String>,
+    errors: Vec<String>,
+}
+
+impl Tree {
+    /// Changes whenever a file changes.
+    fn state(&self) -> (BTreeSet<(String, u64, i64)>, BTreeSet<String>) {
+        (self.files.iter().map(|(e, _)| (e.path.clone(), e.size, e.mtime)).collect(), self.dirs.iter().cloned().collect())
+    }
+}
+
 #[derive(Serialize, Debug, PartialEq)]
 #[serde(tag = "status", rename_all = "camelCase")]
 pub enum Outcome {
+    /// These files exist already. Ask, then try again with an answer.
+    Conflicts { count: usize, names: Vec<String> },
     /// This would use mobile data. Ask, then try again with `allow_mobile`.
     MobileData { bytes: u64 },
-    Done { copied: usize, errors: Vec<String> },
+    Done { copied: usize, skipped: usize, errors: Vec<String> },
 }
 
 /// Progress and cancelling of one transfer.
@@ -54,6 +117,11 @@ impl Job {
             r = work => r,
             _ = cancelled(self.cancel.clone()) => Err(CANCELLED.into()),
         }
+    }
+
+    fn skip(&mut self, bytes: u64) {
+        self.total_files -= 1;
+        self.total_bytes -= bytes;
     }
 
     fn advance(&mut self, file: &str, bytes: u64) -> Result<(), String> {
@@ -103,25 +171,61 @@ impl Link {
         }
     }
 
-    /// Send files and folders into the other device's inbox.
-    pub async fn send(&self, id: EndpointId, job: u64, sources: Vec<Source>, mut errors: Vec<String>, allow_mobile: bool) -> Result<Outcome, String> {
+    /// Ask about mobile data and files with the same name, unless that has
+    /// been answered already. `None` means go on.
+    async fn questions(&self, id: EndpointId, job: &Job, taken: &[String], options: Options) -> Result<Option<Outcome>, String> {
+        if options.on_conflict == OnConflict::Ask && !taken.is_empty() {
+            return Ok(Some(Outcome::Conflicts { count: taken.len(), names: taken.iter().take(50).cloned().collect() }));
+        }
+        if !options.allow_mobile {
+            let conn = job.or_cancel(self.connect(id)).await?;
+            let metered = job.or_cancel(self.peer_metered(&conn)).await?;
+            if self.costs_mobile_data(&conn, job.total_bytes, metered).await {
+                return Ok(Some(Outcome::MobileData { bytes: job.total_bytes }));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Send files and folders into the folder `into` of a phone, or into the
+    /// other device's inbox.
+    pub async fn send(
+        &self,
+        id: EndpointId,
+        job: u64,
+        sources: Vec<Source>,
+        mut errors: Vec<String>,
+        into: Option<String>,
+        options: Options,
+    ) -> Result<Outcome, String> {
         let mut job = Job::new(self, job);
         job.total_bytes = sources.iter().filter_map(|s| s.size).sum();
         job.total_files = sources.iter().filter(|s| !matches!(s.from, From::Folder)).count();
-        let conn = job.or_cancel(self.connect(id)).await?;
-        if !allow_mobile {
-            let metered = job.or_cancel(self.peer_metered(&conn)).await?;
-            if self.costs_mobile_data(&conn, job.total_bytes, metered).await {
-                return Ok(Outcome::MobileData { bytes: job.total_bytes });
+        let taken = match &into {
+            Some(into) if options.on_conflict != OnConflict::KeepBoth => {
+                let names = sources.iter().filter(|s| !matches!(s.from, From::Folder)).map(|s| s.name.clone()).collect();
+                match job.or_cancel(self.ask(id, &Request::Existing { into: into.clone(), names })).await?.0 {
+                    Reply::Names { names } => names,
+                    other => return Err(unexpected(other)),
+                }
             }
+            _ => Vec::new(),
+        };
+        if let Some(question) = self.questions(id, &job, &taken, options).await? {
+            return Ok(question);
         }
+        let mut choice = Choice::new(options.on_conflict, taken);
         for source in sources {
             job.check()?;
             let name = source.name.clone();
             let before = job.done_bytes;
             let size = source.size.unwrap_or(0);
             let folder = matches!(source.from, From::Folder);
-            match self.send_one(id, &mut job, source).await {
+            let Some(replace) = (if folder { Some(false) } else { choice.replace(&name) }) else {
+                job.skip(size);
+                continue;
+            };
+            match self.send_one(id, &mut job, source, &into, replace).await {
                 Ok(()) if folder => {}
                 Ok(()) => job.done_files += 1,
                 Err(e) => {
@@ -134,17 +238,18 @@ impl Link {
                 }
             }
         }
-        Ok(Outcome::Done { copied: job.done_files, errors })
+        Ok(Outcome::Done { copied: job.done_files, skipped: choice.skipped, errors })
     }
 
-    async fn send_one(&self, id: EndpointId, job: &mut Job, source: Source) -> Result<(), String> {
+    async fn send_one(&self, id: EndpointId, job: &mut Job, source: Source, into: &Option<String>, replace: bool) -> Result<(), String> {
         let file = match source.from {
             From::Folder => None,
             From::Path(path) => Some(tokio::fs::File::open(path).await.map_err(|e| format!("Dosya okunamadı: {e}"))?),
             From::Open(file) => Some(tokio::fs::File::from_std(file)),
         };
         let conn = job.or_cancel(self.connect(id)).await?;
-        let request = Request::Put { name: source.name.clone(), dir: file.is_none(), size: source.size, mtime: source.mtime };
+        let request =
+            Request::Put { name: source.name.clone(), dir: file.is_none(), size: source.size, mtime: source.mtime, into: into.clone(), replace };
         let (_in_use, mut send, mut recv) = job.or_cancel(self.open(&conn, &request)).await?;
         let flag = job.cancel.clone();
         let work = async {
@@ -168,70 +273,74 @@ impl Link {
         result
     }
 
+    /// Find everything below `items`.
+    async fn scan(&self, id: EndpointId, job: &Job, items: Vec<Entry>) -> Result<Tree, String> {
+        let mut tree = Tree::default();
+        let mut open = Vec::new();
+        let mut add = |e: Entry, rel: String, top: bool, open: &mut Vec<(String, String)>| match (e.is_dir, e.is_link && !top) {
+            (true, true) => tree.errors.push(format!("Atlandı (klasör bağlantısı): {}", e.path)),
+            (true, false) => {
+                tree.dirs.push(rel.clone());
+                open.push((e.path, rel));
+            }
+            _ => tree.files.push((e, rel)),
+        };
+        for item in items {
+            let rel = files::safe_name(&item.name);
+            add(item, rel, true, &mut open);
+        }
+        let mut unread = Vec::new();
+        while let Some((path, rel)) = open.pop() {
+            match job.or_cancel(self.list(id, &path)).await {
+                Ok(entries) => {
+                    for e in entries {
+                        let rel = format!("{rel}/{}", files::safe_name(&e.name));
+                        add(e, rel, false, &mut open);
+                    }
+                }
+                Err(e) if e == CANCELLED || e == crate::LOCKED => return Err(e),
+                Err(e) => unread.push(format!("{path}: {e}")),
+            }
+        }
+        tree.errors.extend(unread);
+        Ok(tree)
+    }
+
     /// Copy files and folders of the other device into the folder `dest`.
-    pub async fn fetch(&self, id: EndpointId, job: u64, items: Vec<Entry>, dest: &Path, allow_mobile: bool) -> Result<Outcome, String> {
+    pub async fn fetch(&self, id: EndpointId, job: u64, items: Vec<Entry>, dest: &Path, options: Options) -> Result<Outcome, String> {
         let mut job = Job::new(self, job);
         if !dest.is_dir() {
             return Err("Hedef klasör artık yok.".into());
         }
-        let mut errors = Vec::new();
-        // First find everything, so that the size is known.
-        let mut found: Vec<(Entry, PathBuf)> = Vec::new();
-        let mut folders: Vec<(String, PathBuf)> = Vec::new();
-        let mut roots: Vec<(PathBuf, PathBuf)> = Vec::new();
-        for item in items {
-            let rel = PathBuf::from(files::safe_name(&item.name));
-            if item.is_dir {
-                folders.push((item.path, rel.clone()));
-                roots.push((rel, PathBuf::new()));
-            } else {
-                found.push((item, rel));
-            }
-        }
-        let mut dirs = Vec::new();
-        while let Some((path, rel)) = folders.pop() {
-            match job.or_cancel(self.list(id, &path)).await {
-                Ok(entries) => {
-                    for e in entries {
-                        let rel = rel.join(files::safe_name(&e.name));
-                        match (e.is_dir, e.is_link) {
-                            (true, true) => errors.push(format!("Atlandı (klasör bağlantısı): {}", e.path)),
-                            (true, false) => folders.push((e.path, rel)),
-                            _ => found.push((e, rel)),
-                        }
-                    }
-                }
-                Err(e) if e == CANCELLED || e == crate::LOCKED => return Err(e),
-                Err(e) => errors.push(format!("{path}: {e}")),
-            }
-            dirs.push(rel);
-        }
+        let tree = self.scan(id, &job, items).await?;
+        self.fetch_tree(id, &mut job, tree, dest, options).await
+    }
+
+    async fn fetch_tree(&self, id: EndpointId, job: &mut Job, tree: Tree, dest: &Path, options: Options) -> Result<Outcome, String> {
+        let Tree { files: found, dirs, mut errors } = tree;
         job.total_bytes = found.iter().map(|(e, _)| e.size).sum();
         job.total_files = found.len();
-        if !allow_mobile {
-            let conn = job.or_cancel(self.connect(id)).await?;
-            let metered = job.or_cancel(self.peer_metered(&conn)).await?;
-            if self.costs_mobile_data(&conn, job.total_bytes, metered).await {
-                return Ok(Outcome::MobileData { bytes: job.total_bytes });
-            }
-        }
-        // Chosen folders never mix with one that is already there.
-        for (rel, real) in &mut roots {
-            let target = dest.join(&*rel);
-            *real = blocking(move || files::free_folder(&target)).await?;
-        }
-        let place = |rel: &Path| {
-            roots.iter().find_map(|(root, real)| rel.strip_prefix(root).ok().map(|r| if r.as_os_str().is_empty() { real.clone() } else { real.join(r) }))
+        let taken = if options.on_conflict == OnConflict::KeepBoth {
+            Vec::new()
+        } else {
+            let (dest, names) = (dest.to_path_buf(), found.iter().map(|(_, rel)| rel.clone()).collect());
+            blocking(move || Ok(files::existing(&dest, names))).await?
         };
-        for dir in dirs.iter().filter_map(|d| place(d)) {
-            std::fs::create_dir_all(&dir).map_err(|e| format!("Klasör oluşturulamadı: {e}"))?;
+        if let Some(question) = self.questions(id, job, &taken, options).await? {
+            return Ok(question);
         }
+        for dir in &dirs {
+            std::fs::create_dir_all(files::below(dest, dir)).map_err(|e| format!("Klasör oluşturulamadı: {e}"))?;
+        }
+        let mut choice = Choice::new(options.on_conflict, taken);
         for (entry, rel) in found {
             job.check()?;
-            let single = rel.components().count() == 1;
-            let target = if single { dest.join(&rel) } else { place(&rel).unwrap_or_else(|| dest.join(&rel)) };
+            let Some(replace) = choice.replace(&rel) else {
+                job.skip(entry.size);
+                continue;
+            };
             let before = job.done_bytes;
-            match self.fetch_one(id, &mut job, &entry, target).await {
+            match self.fetch_one(id, job, &entry, files::below(dest, &rel), replace).await {
                 Ok(_) => job.done_files += 1,
                 Err(e) => {
                     job.check()?;
@@ -245,17 +354,76 @@ impl Link {
                 }
             }
         }
-        Ok(Outcome::Done { copied: job.done_files, errors })
+        Ok(Outcome::Done { copied: job.done_files, skipped: choice.skipped, errors })
     }
 
-    async fn fetch_one(&self, id: EndpointId, job: &mut Job, entry: &Entry, target: PathBuf) -> Result<PathBuf, String> {
+    async fn fetch_one(&self, id: EndpointId, job: &mut Job, entry: &Entry, target: PathBuf, replace: bool) -> Result<PathBuf, String> {
         let (reply, _in_use, mut recv) = job.or_cancel(self.ask(id, &Request::Read { path: entry.path.clone() })).await?;
         let Reply::File { size, mtime } = reply else { return Err(unexpected(reply)) };
         let flag = job.cancel.clone();
         tokio::select! {
-            r = save_stream(&mut recv, target, Some(size), mtime, |n| job.advance(&entry.name, n)) => r,
+            r = save_stream(&mut recv, target, Some(size), mtime, replace, |n| job.advance(&entry.name, n)) => r,
             _ = cancelled(flag) => Err(CANCELLED.to_string()),
         }
+    }
+
+    /// Delete files and folders of a phone. With `backup`, a folder that must
+    /// not exist yet, they are copied there first, and nothing is deleted
+    /// unless that copy is complete.
+    pub async fn delete(&self, id: EndpointId, job: u64, items: Vec<Entry>, backup: Option<&Path>, allow_mobile: bool) -> Result<Outcome, String> {
+        let mut job = Job::new(self, job);
+        let count = items.len();
+        let paths = items.iter().map(|e| e.path.clone()).collect();
+        let mut expect = None;
+        if let Some(dir) = backup {
+            let parent = dir.parent().ok_or("Geçersiz yedek klasörü.")?;
+            std::fs::create_dir_all(parent)
+                .and_then(|()| std::fs::create_dir(dir))
+                .map_err(|e| format!("Yedek klasörü oluşturulamadı, hiçbir şey silinmedi: {e}"))?;
+            match self.back_up(id, &mut job, items, dir, allow_mobile).await {
+                Ok(Ok(amount)) => expect = Some(amount),
+                failed => {
+                    // `create_dir` succeeded above, so this only holds our copies.
+                    let _ = std::fs::remove_dir_all(dir);
+                    return match failed {
+                        Ok(Err(question)) => Ok(question),
+                        Err(e) if e == CANCELLED => Err("İptal edildi, hiçbir şey silinmedi.".into()),
+                        Err(e) => Err(format!("Yedek alınamadı, hiçbir şey silinmedi: {e}")),
+                        Ok(Ok(_)) => unreachable!(),
+                    };
+                }
+            }
+        }
+        job.check().map_err(|_| "İptal edildi, hiçbir şey silinmedi.")?;
+        // From here on it cannot be cancelled.
+        self.simple(id, &Request::Delete { paths, expect }).await?;
+        Ok(Outcome::Done { copied: count, skipped: 0, errors: Vec::new() })
+    }
+
+    /// `Ok(Err(…))` is a question for the user.
+    async fn back_up(&self, id: EndpointId, job: &mut Job, items: Vec<Entry>, dir: &Path, allow_mobile: bool) -> Result<Result<Amount, Outcome>, String> {
+        let before = self.scan(id, job, items.clone()).await?;
+        if let Some(e) = before.errors.first() {
+            return Err(e.clone());
+        }
+        let expect = Amount {
+            items: (before.files.len() + before.dirs.len()) as u64,
+            bytes: before.files.iter().map(|(e, _)| e.size).sum(),
+        };
+        let (state, files) = (before.state(), before.files.len());
+        let options = Options { on_conflict: OnConflict::KeepBoth, allow_mobile };
+        match self.fetch_tree(id, job, before, dir, options).await? {
+            Outcome::Done { errors, .. } if !errors.is_empty() => return Err(errors[0].clone()),
+            Outcome::Done { copied, .. } if copied != files => return Err("Bazı dosyalar kopyalanamadı.".into()),
+            Outcome::Done { .. } => {}
+            question => return Ok(Err(question)),
+        }
+        // Something may have changed while copying.
+        let after = self.scan(id, job, items).await?;
+        if !after.errors.is_empty() || after.state() != state {
+            return Err("Yedek alınırken telefondaki dosyalar değişti.".into());
+        }
+        Ok(Ok(expect))
     }
 
     /// A small file as bytes, for previews.

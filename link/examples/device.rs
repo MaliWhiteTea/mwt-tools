@@ -13,6 +13,8 @@ use mwt_link::*;
 use ring::rand::SystemRandom;
 use ring::signature::{ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair, KeyPair};
 
+const OPTIONS: Options = Options { on_conflict: OnConflict::KeepBoth, allow_mobile: true };
+
 struct Screenless(PathBuf);
 
 impl Host for Screenless {
@@ -81,12 +83,12 @@ async fn main() -> Result<(), String> {
     std::fs::write(&file, vec![7u8; 60_000_000]).map_err(|e| e.to_string())?;
     let (sources, errors) = expand(&[slashed(&file).unwrap()]);
     let at = Instant::now();
-    println!("{:?}", link.send(pc, 1, sources, errors, true).await?);
+    println!("{:?}", link.send(pc, 1, sources, errors, None, OPTIONS).await?);
     println!("sent 60 MB in {:?}", at.elapsed());
     let root = link.places(pc).await?[0].path.clone();
     let inbox = link.list(pc, &format!("{root}/inbox")).await?;
     let at = Instant::now();
-    println!("{:?}", link.fetch(pc, 2, inbox, &dir, true).await?);
+    println!("{:?}", link.fetch(pc, 2, inbox, &dir, OPTIONS).await?);
     println!("fetched in {:?}", at.elapsed());
     link.stop().await;
     Ok(())

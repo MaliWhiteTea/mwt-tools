@@ -90,6 +90,12 @@ pub fn run() {
             #[cfg(any(target_os = "linux", windows))]
             devices::devices_fetch,
             #[cfg(any(target_os = "linux", windows))]
+            devices::devices_delete,
+            #[cfg(any(target_os = "linux", windows))]
+            devices::devices_rename,
+            #[cfg(any(target_os = "linux", windows))]
+            devices::devices_mkdir,
+            #[cfg(any(target_os = "linux", windows))]
             devices::devices_cancel,
             #[cfg(any(target_os = "linux", windows))]
             devices::devices_set_relay,

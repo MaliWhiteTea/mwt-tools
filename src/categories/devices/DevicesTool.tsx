@@ -2,9 +2,9 @@ import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
 import { BackIcon } from "../../components/Icons";
 import { shownPath } from "../../platform";
 import { Entry, localList, localPlaces, photoBytes, Place } from "../phone/api";
-import { Modal } from "../phone/Dialogs";
+import { ConflictDialog, DeleteDialog, Modal, NameDialog } from "../phone/Dialogs";
 import { FilePane } from "../phone/FilePane";
-import { formatSize, photoType } from "../phone/format";
+import { formatSize, photoType, stamp } from "../phone/format";
 import { PhotoPreview } from "../phone/PhotoPreview";
 import { Pane, usePane } from "../phone/usePane";
 import {
@@ -13,10 +13,12 @@ import {
   devicesCancelInvite,
   devicesInvite,
   devicesList,
+  devicesMkdir,
   devicesOpenInbox,
   devicesPhoto,
   devicesPing,
   devicesPlaces,
+  devicesRename,
   devicesSetAutostart,
   devicesSetRelay,
   devicesStatus,
@@ -114,6 +116,7 @@ function Browser(props: { device: PairedDevice; devices: PairedDevice[]; onChoos
   const [pcPlaces, setPcPlaces] = useState<Place[]>(NO_PLACES);
   const [reach, setReach] = useState<Reach>({ id: device.id, state: "searching" });
   const [attempt, setAttempt] = useState(0);
+  const [dialog, setDialog] = useState<"delete" | "rename" | "mkdir" | null>(null);
   const job = useJob();
   const running = job.kind === "running";
 
@@ -161,6 +164,15 @@ function Browser(props: { device: PairedDevice; devices: PairedDevice[]; onChoos
     phone.refresh();
   }, [ended]);
 
+  const phoneReady = !!phone.path && !phone.error;
+  const one = phone.selection.length === 1 ? phone.selection[0] : null;
+
+  function remove(folder: string | null) {
+    const backup = folder && `${folder.replace(/\\/g, "/").replace(/\/$/, "")}/telefon-yedek-${stamp()}`;
+    setDialog(null);
+    startJob({ to: "trash", id: device.id, items: phone.selection, backup });
+  }
+
   return (
     <>
       <div className="panes">
@@ -168,9 +180,9 @@ function Browser(props: { device: PairedDevice; devices: PairedDevice[]; onChoos
         <div className="copy-buttons">
           <button
             className="primary"
-            disabled={running || !pc.selection.length}
-            onClick={() => startJob({ to: "phone", id: device.id, paths: pc.selection.map((e) => e.path) })}
-            title="Seçilenleri telefona gönder"
+            disabled={running || !pc.selection.length || !phoneReady}
+            onClick={() => startJob({ to: "phone", id: device.id, paths: pc.selection.map((e) => e.path), into: phone.path! })}
+            title="Seçilenleri telefonda açık klasöre kopyala"
           >
             <span className="flip"><BackIcon /></span>
             Telefona
@@ -193,6 +205,15 @@ function Browser(props: { device: PairedDevice; devices: PairedDevice[]; onChoos
           tools={
             <>
               {devices.length > 1 && <DeviceSelect {...props} disabled={running} />}
+              <button disabled={running || !phoneReady} onClick={() => setDialog("mkdir")}>
+                Yeni klasör
+              </button>
+              <button disabled={running || !one} onClick={() => setDialog("rename")}>
+                Adlandır
+              </button>
+              <button className="danger" disabled={running || !phone.selection.length} onClick={() => setDialog("delete")}>
+                Sil
+              </button>
               <button onClick={props.onSettings}>Ayarlar</button>
             </>
           }
@@ -211,8 +232,7 @@ function Browser(props: { device: PairedDevice; devices: PairedDevice[]; onChoos
                   <>
                     <h2>Telefonda izin gerekiyor</h2>
                     <p>
-                      Telefonda MWT Tools'u aç ve <strong>Tüm dosyalara erişim</strong> iznini ver. Dosya göndermek için bu
-                      izin gerekmez.
+                      Telefonda MWT Tools'u aç ve <strong>Tüm dosyalara erişim</strong> iznini ver.
                     </p>
                     <button onClick={() => { setReach({ id: device.id, state: "searching" }); setAttempt(attempt + 1); }}>Yeniden dene</button>
                   </>
@@ -235,11 +255,51 @@ function Browser(props: { device: PairedDevice; devices: PairedDevice[]; onChoos
           </p>
           <div className="modal-actions">
             <button onClick={closeJob}>Vazgeç</button>
-            <button className="primary" onClick={() => startJob(job.work, true)}>
-              Yine de gönder
+            <button className="primary" onClick={() => startJob(job.work, { ...job.answers, allowMobile: true })}>
+              Devam et
             </button>
           </div>
         </Modal>
+      )}
+      {job.kind === "conflict" && (
+        <ConflictDialog
+          names={job.names}
+          count={job.count}
+          onChoose={(onConflict) => startJob(job.work, { ...job.answers, onConflict })}
+          onClose={closeJob}
+        />
+      )}
+      {dialog === "delete" && phone.selection.length > 0 && (
+        <DeleteDialog
+          entries={phone.selection}
+          defaultFolder={shownPath(`${pcPlaces[0]?.path ?? ""}/Telefon Yedekleri`)}
+          onDelete={remove}
+          onClose={() => setDialog(null)}
+        />
+      )}
+      {dialog === "rename" && one && (
+        <NameDialog
+          title="Yeniden adlandır"
+          initial={one.name}
+          action="Kaydet"
+          onSubmit={async (name) => {
+            await devicesRename(device.id, one.path, name);
+            phone.refresh();
+          }}
+          onClose={() => setDialog(null)}
+        />
+      )}
+      {dialog === "mkdir" && phone.path && (
+        <NameDialog
+          title="Yeni klasör"
+          initial="Yeni klasör"
+          action="Oluştur"
+          onSubmit={async (name) => {
+            await devicesMkdir(device.id, phone.path!, name);
+            phone.refresh();
+          }}
+          onClose={() => setDialog(null)}
+        />
       )}
     </>
   );
@@ -274,7 +334,7 @@ function JobBar({ job }: { job: Job }) {
         </div>
         <div className="job-line">
           <span>
-            {job.work.to === "phone" ? "Telefona gönderiliyor" : "Bilgisayara kopyalanıyor"}
+            {job.work.to === "phone" ? "Telefona kopyalanıyor" : job.work.to === "pc" ? "Bilgisayara kopyalanıyor" : job.work.backup ? "Yedekleniyor ve siliniyor" : "Siliniyor"}
             {ratio != null ? ` %${Math.floor(ratio * 100)}` : "…"}
           </span>
           {p && (

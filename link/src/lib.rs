@@ -12,7 +12,7 @@ mod serve;
 mod store;
 mod transfer;
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
@@ -30,7 +30,7 @@ pub use iroh::EndpointId;
 pub use pair::{Invite, finger_challenge, parse_invite};
 pub use proto::{Entry, Kind, Place, Relay};
 pub use store::{Peer, write_private};
-pub use transfer::Outcome;
+pub use transfer::{OnConflict, Options, Outcome};
 
 use proto::{About, LINK_ALPN, PAIR_ALPN, Reply, Request};
 use store::Store;
@@ -75,6 +75,8 @@ pub enum Event {
     /// Number of requests being served; the device should stay awake above 0.
     Busy { active: usize },
     Received { from: String, name: String, path: String },
+    /// Another device changed these paths, so the gallery should look again.
+    Touched { paths: Vec<String> },
     #[serde(rename_all = "camelCase")]
     Progress { job: u64, file: String, done_bytes: u64, total_bytes: u64, done_files: usize, total_files: usize },
 }
@@ -395,12 +397,7 @@ impl Link {
             conn.conn.close(VarInt::from_u32(CODE_BYE), b"stale");
         }
         let peer = self.0.store.peer(id).ok_or("Bu cihaz artık eşli değil.")?;
-        let addr = self.address(&peer);
-        if addr.is_empty() {
-            return Err(UNREACHABLE.into());
-        }
-        let dial = tokio::time::timeout(DIAL_TIMEOUT, self.0.endpoint.connect(addr, LINK_ALPN)).await;
-        let conn = self.adopt(dial.map_err(|_| UNREACHABLE)?.map_err(|_| UNREACHABLE)?, true);
+        let conn = self.adopt(self.dial(&peer).await.ok_or(UNREACHABLE)?, true);
         match self.greet(&conn).await {
             Ok(()) => Ok(conn),
             Err(e) => Err(match conn.conn.close_reason() {
@@ -410,20 +407,40 @@ impl Link {
         }
     }
 
-    fn address(&self, peer: &Peer) -> EndpointAddr {
-        let mut addr = EndpointAddr::new(peer.id);
+    /// Try where the device was last seen and, a little later, guesses. They
+    /// are separate attempts, because another device answering at a guessed
+    /// address makes the whole attempt fail.
+    async fn dial(&self, peer: &Peer) -> Option<Connection> {
+        let mut known = EndpointAddr::new(peer.id).with_addrs(peer.addrs.iter().copied().map(TransportAddr::Ip));
         if let Some(url) = self.relay().and_then(|r| r.url.parse().ok()) {
-            addr = addr.with_relay_url(url);
+            known = known.with_relay_url(url);
         }
         // Unlike the rest of an address, the port rarely changes.
-        let ports: Vec<u16> = {
-            let mut p: Vec<u16> = peer.addrs.iter().map(|a| a.port()).chain([PORT]).collect();
-            p.sort();
-            p.dedup();
-            p
-        };
+        let ports: BTreeSet<u16> = peer.addrs.iter().map(|a| a.port()).chain([PORT]).collect();
         let guesses = self.0.host.neighbours().into_iter().flat_map(|ip| ports.iter().map(move |p| SocketAddr::new(ip, *p)));
-        addr.with_addrs(peer.addrs.iter().copied().chain(guesses).map(TransportAddr::Ip))
+        let guesses: Vec<EndpointAddr> =
+            guesses.filter(|a| !peer.addrs.contains(a)).map(|a| EndpointAddr::new(peer.id).with_ip_addr(a)).collect();
+
+        let mut attempts = tokio::task::JoinSet::new();
+        for (addr, wait) in std::iter::once((known, 0)).chain(guesses.into_iter().map(|g| (g, 1))) {
+            if addr.is_empty() {
+                continue;
+            }
+            let endpoint = self.0.endpoint.clone();
+            attempts.spawn(async move {
+                tokio::time::sleep(Duration::from_secs(wait)).await;
+                endpoint.connect(addr, LINK_ALPN).await.ok()
+            });
+        }
+        let first = async {
+            while let Some(result) = attempts.join_next().await {
+                if let Ok(Some(conn)) = result {
+                    return Some(conn);
+                }
+            }
+            None
+        };
+        tokio::time::timeout(DIAL_TIMEOUT, first).await.ok().flatten()
     }
 
     async fn greet(&self, conn: &Arc<Conn>) -> Result<(), String> {
@@ -513,6 +530,21 @@ impl Link {
         }
     }
 
+    pub async fn make_dir(&self, id: EndpointId, parent: &str, name: &str) -> Result<(), String> {
+        self.simple(id, &Request::MakeDir { parent: parent.into(), name: name.into() }).await
+    }
+
+    pub async fn rename(&self, id: EndpointId, path: &str, name: &str) -> Result<(), String> {
+        self.simple(id, &Request::Rename { path: path.into(), name: name.into() }).await
+    }
+
+    async fn simple(&self, id: EndpointId, request: &Request) -> Result<(), String> {
+        match self.ask(id, request).await?.0 {
+            Reply::Done => Ok(()),
+            other => Err(unexpected(other)),
+        }
+    }
+
     /// First half of unlocking a computer: the bytes the phone has to sign.
     pub async fn unlock_challenge(&self, id: EndpointId) -> Result<Vec<u8>, String> {
         match self.ask(id, &Request::Challenge).await?.0 {
@@ -523,10 +555,7 @@ impl Link {
 
     pub async fn unlock(&self, id: EndpointId, signature: &[u8]) -> Result<(), String> {
         let signature = data_encoding::HEXLOWER.encode(signature);
-        match self.ask(id, &Request::Unlock { signature }).await?.0 {
-            Reply::Done => Ok(()),
-            other => Err(unexpected(other)),
-        }
+        self.simple(id, &Request::Unlock { signature }).await
     }
 
     /// Ask for the fingerprint again from now on.

@@ -28,7 +28,15 @@ pub async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T, String> +
 
 impl Link {
     pub(crate) async fn answer(&self, id: EndpointId, mut send: SendStream, mut recv: RecvStream) {
-        let Ok(request) = proto::receive_request::<Request>(&mut recv).await else { return };
+        let request = match proto::receive_request(&mut recv).await {
+            Ok(r) => r,
+            // Perhaps a request that only newer versions know.
+            Err(message) => {
+                let _ = proto::send(&mut send, &Reply::Error { message }).await;
+                let _ = send.finish();
+                return;
+            }
+        };
         // The pairing may have ended while this connection was open.
         let Some(peer) = self.0.store.peer(id) else { return };
         let _active = matches!(request, Request::Read { .. } | Request::Put { .. }).then(|| Active::new(&self.0));
@@ -54,6 +62,15 @@ impl Link {
         let private = matches!(request, Request::Places | Request::List { .. } | Request::Read { .. });
         if private && !self.may_browse(peer) {
             return Ok(Some(Reply::Locked));
+        }
+        // Phones can add files to the computer's inbox, but never change it.
+        let changes = match &request {
+            Request::Put { into, replace, .. } => into.is_some() || *replace,
+            Request::Existing { .. } | Request::MakeDir { .. } | Request::Rename { .. } | Request::Delete { .. } => true,
+            _ => false,
+        };
+        if changes && (peer.kind != Kind::Pc || self.0.kind != Kind::Phone) {
+            return Err("Bu işleme izin yok.".into());
         }
         Ok(Some(match request {
             Request::Hello { about } => {
@@ -83,18 +100,55 @@ impl Link {
                 self.send_file(&path, send).await?;
                 return Ok(None);
             }
-            Request::Put { name, dir, size, mtime } => {
-                let target = files::below(&self.0.inbox, &name);
-                if target == self.0.inbox {
+            Request::Existing { into, names } => {
+                let into = self.resolve(into).await?;
+                Reply::Names { names: blocking(move || Ok(files::existing(&into, names))).await? }
+            }
+            Request::MakeDir { parent, name } => {
+                let parent = self.resolve(parent).await?;
+                blocking(move || files::make_dir(&parent, &name)).await?;
+                Reply::Done
+            }
+            Request::Rename { path, name } => {
+                let old = self.resolve_item(path).await?;
+                let from = old.clone();
+                let new = blocking(move || files::rename(&from, &name)).await?;
+                self.touched([old, new]);
+                Reply::Done
+            }
+            Request::Delete { paths, expect } => {
+                let mut items = Vec::new();
+                for p in paths {
+                    items.push(self.resolve_item(p).await?);
+                }
+                let gone = items.clone();
+                let result = blocking(move || files::delete(&items, expect)).await;
+                self.touched(gone);
+                result?;
+                Reply::Done
+            }
+            Request::Put { name, dir, size, mtime, into, replace } => {
+                let chosen = into.is_some();
+                let base = match into {
+                    Some(into) => self.resolve(into).await?,
+                    None => self.0.inbox.clone(),
+                };
+                let target = files::below(&base, &name);
+                if target == base {
                     return Err("Geçersiz ad.".into());
                 }
                 if dir {
                     blocking(move || std::fs::create_dir_all(&target).map_err(|e| format!("Klasör oluşturulamadı: {e}"))).await?;
                 } else {
-                    let path = save_stream(recv, target, size, mtime, |_| Ok(())).await?;
+                    let path = save_stream(recv, target, size, mtime, replace, |_| Ok(())).await?;
                     let name = path.file_name().map_or(name, |n| n.to_string_lossy().into_owned());
                     let path = path.to_string_lossy().into_owned();
-                    self.0.host.event(Event::Received { from: peer.name.clone(), name, path });
+                    // The user is looking at a folder that they chose themselves.
+                    self.0.host.event(if chosen {
+                        Event::Touched { paths: vec![path] }
+                    } else {
+                        Event::Received { from: peer.name.clone(), name, path }
+                    });
                 }
                 Reply::Done
             }
@@ -150,6 +204,23 @@ impl Link {
         .await
     }
 
+    /// Something that gets changed or deleted: never a whole storage.
+    async fn resolve_item(&self, path: String) -> Result<PathBuf, String> {
+        let path = self.resolve(path).await?;
+        let link = self.clone();
+        blocking(move || {
+            let real = path.canonicalize().map_err(|e| e.to_string())?;
+            let root = link.0.host.places().iter().any(|p| Path::new(&p.path).canonicalize().is_ok_and(|r| r == real));
+            if root { Err("Depolamanın kendisi üzerinde bu işlem yapılamaz.".into()) } else { Ok(path) }
+        })
+        .await
+    }
+
+    fn touched(&self, paths: impl IntoIterator<Item = PathBuf>) {
+        let paths = paths.into_iter().map(|p| p.to_string_lossy().into_owned()).collect();
+        self.0.host.event(Event::Touched { paths });
+    }
+
     async fn send_file(&self, path: &Path, send: &mut SendStream) -> Result<(), String> {
         let read_error = |e: std::io::Error| format!("Dosya okunamadı: {e}");
         // Check before opening: opening a pipe would hang.
@@ -185,6 +256,7 @@ pub async fn save_stream(
     target: PathBuf,
     size: Option<u64>,
     mtime: i64,
+    replace: bool,
     mut on: impl FnMut(u64) -> Result<(), String>,
 ) -> Result<PathBuf, String> {
     let mut file = blocking(move || Incoming::create(&target)).await?;
@@ -205,7 +277,7 @@ pub async fn save_stream(
             .await?;
         }
         if chunk.is_none() {
-            return blocking(move || file.finish(size, mtime)).await;
+            return blocking(move || file.finish(size, mtime, replace)).await;
         }
     }
 }

@@ -10,7 +10,7 @@ use std::sync::{LazyLock, Mutex};
 use jni::objects::{GlobalRef, JClass, JIntArray, JLongArray, JObject, JObjectArray, JString, JValue};
 use jni::sys::{jboolean, jlong, jstring};
 use jni::{JNIEnv, JavaVM};
-use mwt_link::{Config, EndpointId, Entry, Event, From, Host, Kind, Link, PORT, Place, Source, parse_invite};
+use mwt_link::{Config, EndpointId, Entry, Event, From, Host, Kind, Link, OnConflict, Options, PORT, Place, Source, parse_invite};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::runtime::Runtime;
@@ -128,7 +128,7 @@ async fn run(call: Call) -> Result<Value, String> {
         Call::Unlock { id, signature } => Ok(link.unlock(id, &signature).await?.into()),
         Call::Lock => Ok(link.lock().await.into()),
         Call::Fetch { id, job, items, dest, allow_mobile } => {
-            json(serde_json::to_value(link.fetch(id, job, items, &dest, allow_mobile).await?))
+            json(serde_json::to_value(link.fetch(id, job, items, &dest, Options { on_conflict: OnConflict::KeepBoth, allow_mobile }).await?))
         }
         Call::Cancel { job } => Ok(link.cancel(job).into()),
     }
@@ -225,7 +225,14 @@ pub extern "system" fn Java_com_maliwhitetea_mwttools_Native_send(
             env.delete_local_ref(name).map_err(error)?;
         }
         let id: EndpointId = text(&mut env, &id)?.parse().map_err(|_| "Bu cihaz tanınmıyor.")?;
-        let outcome = RUNTIME.block_on(link()?.send(id, job as u64, sources, Vec::new(), allow_mobile != 0))?;
+        let outcome = RUNTIME.block_on(link()?.send(
+            id,
+            job as u64,
+            sources,
+            Vec::new(),
+            None,
+            Options { on_conflict: OnConflict::KeepBoth, allow_mobile: allow_mobile != 0 },
+        ))?;
         serde_json::to_value(outcome).map_err(|e| e.to_string())
     })();
     answer(&mut env, result)

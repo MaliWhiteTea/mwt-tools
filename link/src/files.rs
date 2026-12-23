@@ -1,5 +1,5 @@
-//! Listing, reading and safely storing files. Nothing here ever overwrites
-//! or deletes a file of the user.
+//! Listing, storing, renaming and deleting files. An existing file is only
+//! replaced or deleted when the user asked for exactly that.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Write};
@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::time::{Duration, UNIX_EPOCH};
 
-use crate::proto::Entry;
+use crate::proto::{Amount, Entry};
 
 /// Paths are written with "/" on every system.
 pub fn slashed(path: &Path) -> Option<String> {
@@ -106,15 +106,93 @@ fn candidates(path: &Path) -> impl Iterator<Item = PathBuf> + '_ {
     std::iter::once(path.to_path_buf()).chain((2..10_000).map(move |n| path.with_file_name(format!("{stem} ({n}){ext}"))))
 }
 
-pub fn free_folder(path: &Path) -> Result<PathBuf, String> {
-    for p in candidates(path) {
-        match fs::create_dir(&p) {
-            Ok(()) => return Ok(p),
-            Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(format!("Klasör oluşturulamadı: {e}")),
+/// Names that a file already has, as this system sees it (phones ignore case).
+pub fn existing(base: &Path, names: Vec<String>) -> Vec<String> {
+    names.into_iter().filter(|n| fs::symlink_metadata(below(base, n)).is_ok_and(|m| !m.is_dir())).collect()
+}
+
+fn check_name(name: &str) -> Result<(), String> {
+    if name.trim().is_empty() || matches!(name, "." | "..") || name.contains(['/', '\\', '\0', '\n']) {
+        return Err("Geçersiz ad.".into());
+    }
+    Ok(())
+}
+
+const TAKEN: &str = "Bu adda bir dosya veya klasör zaten var.";
+
+pub fn make_dir(parent: &Path, name: &str) -> Result<PathBuf, String> {
+    check_name(name)?;
+    let path = parent.join(name);
+    fs::create_dir(&path).map_err(|e| match e.kind() {
+        ErrorKind::AlreadyExists => TAKEN.into(),
+        _ => format!("Klasör oluşturulamadı: {e}"),
+    })?;
+    Ok(path)
+}
+
+pub fn rename(path: &Path, name: &str) -> Result<PathBuf, String> {
+    check_name(name)?;
+    let target = path.with_file_name(name);
+    let failed = |e: std::io::Error| format!("Yeniden adlandırılamadı: {e}");
+    let old = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    if old == name {
+        return Ok(target);
+    }
+    // For the phone "a.jpg" and "A.jpg" are the same file, so a change of
+    // case looks like a name clash and goes through a temporary name.
+    if old.to_lowercase() == name.to_lowercase() {
+        let temp = path.with_file_name(format!(".mwt-link-{}.tmp", std::process::id()));
+        if fs::symlink_metadata(&temp).is_ok() {
+            return Err(TAKEN.into());
+        }
+        fs::rename(path, &temp).map_err(failed)?;
+        let free = fs::symlink_metadata(&target).is_err();
+        if let Err(e) = if free { fs::rename(&temp, &target).map_err(failed) } else { Err(TAKEN.into()) } {
+            fs::rename(&temp, path).map_err(failed)?;
+            return Err(e);
+        }
+        return Ok(target);
+    }
+    if fs::symlink_metadata(&target).is_ok() {
+        return Err(TAKEN.into());
+    }
+    fs::rename(path, &target).map_err(failed)?;
+    Ok(target)
+}
+
+/// Counts everything, also what `list` leaves out.
+fn amount(path: &Path, total: &mut Amount) -> std::io::Result<()> {
+    let meta = fs::symlink_metadata(path)?;
+    total.items += 1;
+    if meta.is_dir() {
+        for e in fs::read_dir(path)? {
+            amount(&e?.path(), total)?;
+        }
+    } else {
+        total.bytes += meta.len();
+    }
+    Ok(())
+}
+
+pub fn delete(paths: &[PathBuf], expect: Option<Amount>) -> Result<(), String> {
+    if let Some(expect) = expect {
+        let mut found = Amount::default();
+        for p in paths {
+            amount(p, &mut found).map_err(|e| format!("Dosyalar kontrol edilemedi, hiçbir şey silinmedi: {e}"))?;
+        }
+        if found != expect {
+            return Err("Dosyalar yedekle aynı değil, hiçbir şey silinmedi.".into());
         }
     }
-    Err("Klasör oluşturulamadı.".into())
+    let mut left = 0;
+    for p in paths {
+        let is_dir = fs::symlink_metadata(p).is_ok_and(|m| m.is_dir());
+        let gone = if is_dir { fs::remove_dir_all(p) } else { fs::remove_file(p) };
+        if gone.is_err() && fs::symlink_metadata(p).is_ok() {
+            left += 1;
+        }
+    }
+    if left > 0 { Err(format!("{left} öğe silinemedi.")) } else { Ok(()) }
 }
 
 /// A file being received. It gets its real name only once it is complete;
@@ -143,7 +221,7 @@ impl Incoming {
     }
 
     /// Returns where the file ended up.
-    pub fn finish(mut self, size: Option<u64>, mtime: i64) -> Result<PathBuf, String> {
+    pub fn finish(mut self, size: Option<u64>, mtime: i64, replace: bool) -> Result<PathBuf, String> {
         if size.is_some_and(|s| s != self.written) {
             return Err("Dosya eksik geldi.".into());
         }
@@ -155,6 +233,13 @@ impl Incoming {
         }
         file.sync_all().map_err(write_error)?;
         drop(file);
+        if replace {
+            if self.target.is_dir() {
+                return Err("Aynı adda bir klasör var.".into());
+            }
+            fs::rename(&self.temp, &self.target).map_err(write_error)?;
+            return Ok(self.target.clone());
+        }
         for path in candidates(&self.target) {
             // Claim the name first, so that no existing file can be replaced.
             match OpenOptions::new().write(true).create_new(true).open(&path) {

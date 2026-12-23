@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
 
-use mwt_link::{Config, EndpointId, Entry, Event, Host, Kind, Link, Outcome, PORT, Peer, Place, Relay, RelayState};
+use mwt_link::{Config, EndpointId, Entry, Event, Host, Kind, Link, OnConflict, Options, Outcome, PORT, Peer, Place, Relay, RelayState};
 use serde::Serialize;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -341,11 +341,20 @@ pub async fn devices_photo(app: AppHandle, id: String, path: String) -> Result<t
 }
 
 #[tauri::command]
-pub async fn devices_send(app: AppHandle, id: String, job: u64, paths: Vec<String>, allow_mobile: bool) -> Result<Outcome, String> {
+#[allow(clippy::too_many_arguments)]
+pub async fn devices_send(
+    app: AppHandle,
+    id: String,
+    job: u64,
+    paths: Vec<String>,
+    into: String,
+    on_conflict: OnConflict,
+    allow_mobile: bool,
+) -> Result<Outcome, String> {
     let link = link(&app).await?;
     let (sources, errors) =
         tauri::async_runtime::spawn_blocking(move || mwt_link::expand(&paths)).await.map_err(|e| e.to_string())?;
-    link.send(parse(&id)?, job, sources, errors, allow_mobile).await
+    link.send(parse(&id)?, job, sources, errors, Some(into), Options { on_conflict, allow_mobile }).await
 }
 
 #[tauri::command]
@@ -355,9 +364,33 @@ pub async fn devices_fetch(
     job: u64,
     items: Vec<Entry>,
     dest: String,
+    on_conflict: OnConflict,
     allow_mobile: bool,
 ) -> Result<Outcome, String> {
-    link(&app).await?.fetch(parse(&id)?, job, items, Path::new(&dest), allow_mobile).await
+    link(&app).await?.fetch(parse(&id)?, job, items, Path::new(&dest), Options { on_conflict, allow_mobile }).await
+}
+
+/// `backup` is a folder that does not exist yet.
+#[tauri::command]
+pub async fn devices_delete(
+    app: AppHandle,
+    id: String,
+    job: u64,
+    items: Vec<Entry>,
+    backup: Option<String>,
+    allow_mobile: bool,
+) -> Result<Outcome, String> {
+    link(&app).await?.delete(parse(&id)?, job, items, backup.as_deref().map(Path::new), allow_mobile).await
+}
+
+#[tauri::command]
+pub async fn devices_rename(app: AppHandle, id: String, path: String, name: String) -> Result<(), String> {
+    link(&app).await?.rename(parse(&id)?, &path, &name).await
+}
+
+#[tauri::command]
+pub async fn devices_mkdir(app: AppHandle, id: String, parent: String, name: String) -> Result<(), String> {
+    link(&app).await?.make_dir(parse(&id)?, &parent, &name).await
 }
 
 #[tauri::command]

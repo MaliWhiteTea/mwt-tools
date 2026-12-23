@@ -8,7 +8,8 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 pub const LINK_ALPN: &[u8] = b"mwt-tools/link/1";
 pub const PAIR_ALPN: &[u8] = b"mwt-tools/pair/1";
 
-const MAX_REQUEST: usize = 64 * 1024;
+const MAX_PAIR_REQUEST: usize = 16 * 1024;
+const MAX_REQUEST: usize = 8 * 1024 * 1024;
 const MAX_REPLY: usize = 32 * 1024 * 1024;
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
@@ -57,6 +58,13 @@ pub struct About {
     pub relay: Option<Relay>,
 }
 
+/// Everything below some paths, counted.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug, Default)]
+pub struct Amount {
+    pub items: u64,
+    pub bytes: u64,
+}
+
 #[derive(Serialize, Deserialize, Debug)]
 #[serde(tag = "op", rename_all = "camelCase")]
 pub enum Request {
@@ -68,8 +76,17 @@ pub enum Request {
     Places,
     List { path: String },
     Read { path: String },
-    /// The file follows. `name` may contain folders ("Tatil/1.jpg").
-    Put { name: String, dir: bool, size: Option<u64>, mtime: i64 },
+    /// The file follows. `name` may contain folders ("Tatil/1.jpg"). Only a
+    /// computer may choose the folder `into`; otherwise it is the inbox.
+    /// Without `replace`, an existing file stays and the new one is renamed.
+    Put { name: String, dir: bool, size: Option<u64>, mtime: i64, into: Option<String>, replace: bool },
+    /// Which of these names are already taken by files?
+    Existing { into: String, names: Vec<String> },
+    MakeDir { parent: String, name: String },
+    Rename { path: String, name: String },
+    /// With `expect`, nothing is deleted if the contents are not exactly what
+    /// the other side has just backed up.
+    Delete { paths: Vec<String>, expect: Option<Amount> },
     Unpair,
 }
 
@@ -81,6 +98,7 @@ pub enum Reply {
     Challenge { nonce: String },
     Places { places: Vec<Place> },
     List { entries: Vec<Entry> },
+    Names { names: Vec<String> },
     /// The file follows.
     File { size: u64, mtime: i64 },
     /// A fingerprint is needed first.
@@ -120,8 +138,12 @@ async fn receive<T: DeserializeOwned>(from: &mut RecvStream, limit: usize) -> Re
     serde_json::from_slice(&body).map_err(|_| "Diğer cihazdaki uygulamanın sürümü uyumlu değil.".into())
 }
 
-pub async fn receive_request<T: DeserializeOwned>(from: &mut RecvStream) -> Result<T, String> {
+pub async fn receive_request(from: &mut RecvStream) -> Result<Request, String> {
     receive(from, MAX_REQUEST).await
+}
+
+pub async fn receive_pairing(from: &mut RecvStream) -> Result<PairRequest, String> {
+    receive(from, MAX_PAIR_REQUEST).await
 }
 
 pub async fn receive_reply(from: &mut RecvStream) -> Result<Reply, String> {

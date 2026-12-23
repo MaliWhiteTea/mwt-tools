@@ -58,11 +58,12 @@ Bilgisayarla, MWT Tools Android uygulaması kurulu telefonu bir kez eşler. Sonr
 | QR kodla eşleme | Bir kez yapılır, tek tıkla kaldırılır |
 | İki yönde gönderme | Bilgisayardan panellerle, telefondan **Paylaş** menüsüyle ya da uygulamadan |
 | Dosyalara göz atma | Bilgisayardan telefona, telefondan bilgisayara |
+| Telefonda düzenleme | Bilgisayardan yeni klasör, yeniden adlandırma ve silme. Silmeden önce bilgisayara yedekler |
 | Parmak izi | Telefonda bilgisayarın dosyaları yalnızca parmak iziyle açılır, PIN kabul edilmez |
 | Hep açık | Bilgisayarda simge olarak bekler, telefonda sessiz bir bildirimle çalışır |
 | Mobil veri | 50 MB'tan büyük aktarımlarda önce sorar |
 
-Hiçbir dosyanın üzerine yazılmaz: aynı adda dosya varsa yenisi `foto (2).jpg` olur.
+Aynı adda dosya varsa bilgisayar ne yapacağını sorar. Telefondan gönderirken hiçbir dosyanın üzerine yazılmaz, yenisi `foto (2).jpg` olur.
 
 ### 📱 Telefon (Linux ve Windows)
 
@@ -175,7 +176,7 @@ Hazır paketler `src-tauri/target/release/bundle/` klasörüne yazılır (Linux'
 3. Telefonda **Bilgisayar eşle**'ye bas, kodu okut ve parmak izini göster.
 4. Telefondaki **Hep bağlı kalması için** listesindeki izinleri ver.
 
-Gelen dosyalar iki tarafta da **İndirilenler › MWT Tools** klasörüne yazılır. Eşledikten sonra pencereyi kapatınca uygulama arka planda çalışır; tamamen kapatmak için simgesinden **Çık**'a bas.
+Bilgisayardan gönderilenler telefonda açık olan klasöre, telefondan gönderilenler bilgisayarda **İndirilenler › MWT Tools** klasörüne yazılır. Eşledikten sonra pencereyi kapatınca uygulama arka planda çalışır; tamamen kapatmak için simgesinden **Çık**'a bas.
 
 Telefona yeni bir parmak izi eklenirse bilgisayara erişim iptal olur ve yeniden eşlemek gerekir. Böylece telefonun PIN'ini bilen biri kendi parmağını ekleyip bilgisayarına giremez.
 

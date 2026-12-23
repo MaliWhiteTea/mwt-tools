@@ -142,7 +142,7 @@ impl Link {
         let id = conn.remote_id();
         let work = async {
             let (mut send, mut recv) = conn.accept_bi().await.map_err(proto::wire)?;
-            let request: PairRequest = proto::receive_request(&mut recv).await?;
+            let request = proto::receive_pairing(&mut recv).await?;
             let reply = match self.check_pairing(id, request) {
                 Ok(name) => {
                     self.0.host.event(Event::Peers);
