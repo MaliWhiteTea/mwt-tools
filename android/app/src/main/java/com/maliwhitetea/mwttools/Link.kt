@@ -1,0 +1,275 @@
+package com.maliwhitetea.mwttools
+
+import android.content.Context
+import android.media.MediaScannerConnection
+import android.net.ConnectivityManager
+import android.net.Uri
+import android.os.Environment
+import android.os.PowerManager
+import android.os.storage.StorageManager
+import android.provider.OpenableColumns
+import android.provider.Settings
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import org.json.JSONTokener
+import java.io.File
+
+data class Computer(val id: String, val name: String)
+
+data class Entry(val name: String, val path: String, val isDir: Boolean, val size: Long, val hidden: Boolean, val json: JSONObject)
+
+data class Place(val name: String, val path: String)
+
+sealed interface Transfer {
+    data class Running(val job: Long, val toComputer: Boolean, val file: String = "", val done: Long = 0, val total: Long = 0) : Transfer
+    /** Would use a lot of mobile data; `retry` goes on anyway. */
+    data class Ask(val bytes: Long, val retry: () -> Unit, val drop: () -> Unit) : Transfer
+    data class Done(val message: String, val errors: List<String>) : Transfer
+    data class Failed(val message: String) : Transfer
+}
+
+class LinkError(message: String) : Exception(message)
+
+const val LOCKED = "locked"
+
+/** The one connection service of this process. */
+object Link : Native.Callbacks {
+    private lateinit var app: Context
+    private lateinit var wake: PowerManager.WakeLock
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val starting = Mutex()
+    private var started = false
+
+    val computers = MutableStateFlow<List<Computer>?>(null)
+    val transfer = MutableStateFlow<Transfer?>(null)
+    val error = MutableStateFlow<String?>(null)
+
+    private val connectivity get() = app.getSystemService(ConnectivityManager::class.java)
+    val inbox: File
+        get() = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "MWT Tools")
+
+    fun init(context: Context) {
+        app = context.applicationContext
+        wake = app.getSystemService(PowerManager::class.java)
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "MWTTools:transfer")
+            .apply { setReferenceCounted(false) }
+    }
+
+    fun start() = scope.launch {
+        try {
+            ensure()
+        } catch (e: Exception) {
+            error.value = e.message
+        }
+    }
+
+    private suspend fun ensure() = starting.withLock {
+        if (started) return@withLock
+        val name = Settings.Global.getString(app.contentResolver, Settings.Global.DEVICE_NAME) ?: android.os.Build.MODEL
+        val config = JSONObject()
+            .put("name", name)
+            .put("key", bytes(Keys.deviceSecret(app)))
+            .put("store", File(app.filesDir, "peers.json").path)
+            .put("inbox", inbox.path)
+        parse(Native.start(app, config.toString(), this))
+        started = true
+        refresh()
+    }
+
+    private fun parse(answer: String): Any? {
+        val json = JSONObject(answer)
+        if (json.has("error")) throw LinkError(json.getString("error"))
+        return json.opt("ok")
+    }
+
+    private suspend fun call(op: String, vararg args: Pair<String, Any>): Any? = withContext(Dispatchers.IO) {
+        ensure()
+        request(op, *args)
+    }
+
+    private fun request(op: String, vararg args: Pair<String, Any>): Any? {
+        val json = JSONObject().put("op", op)
+        args.forEach { (k, v) -> json.put(k, v) }
+        return parse(Native.call(json.toString()))
+    }
+
+    private fun bytes(b: ByteArray) = JSONArray(b.map { it.toInt() and 0xff })
+    private fun JSONArray.toBytes() = ByteArray(length()) { getInt(it).toByte() }
+    private fun <T> JSONArray.map(f: (JSONObject) -> T) = List(length()) { f(getJSONObject(it)) }
+
+    private fun refresh() {
+        val status = request("status") as JSONObject
+        computers.value = status.getJSONArray("peers").map { Computer(it.getString("id"), it.getString("name")) }
+        // The last computer may have ended the pairing while no screen is open.
+        if (computers.value!!.isEmpty()) LinkService.update(app, false)
+    }
+
+    // ------------------------------------------------------- callbacks
+
+    override fun onEvent(json: String) {
+        val e = JSONObject(json)
+        when (e.getString("type")) {
+            "peers" -> scope.launch { runCatching { refresh() } }
+            // Without this, the processor falls asleep during a transfer.
+            "busy" -> synchronized(wake) {
+                if (e.getInt("active") > 0) wake.acquire(60 * 60_000L) else if (wake.isHeld) wake.release()
+            }
+            "received" -> {
+                MediaScannerConnection.scanFile(app, arrayOf(e.getString("path")), null, null)
+                Notifications.received(app, e.getString("from"), e.getString("name"))
+            }
+            "progress" -> transfer.value.let { t ->
+                if (t is Transfer.Running && t.job == e.getLong("job")) {
+                    transfer.compareAndSet(t, t.copy(file = e.getString("file"), done = e.getLong("doneBytes"), total = e.getLong("totalBytes")))
+                }
+            }
+        }
+    }
+
+    override fun metered() = connectivity.isActiveNetworkMetered
+
+    /** What paired computers may browse: shared storage, if the user allowed that. */
+    override fun places(): String {
+        val places = JSONArray()
+        if (Environment.isExternalStorageManager()) {
+            for (volume in app.getSystemService(StorageManager::class.java).storageVolumes) {
+                val dir = volume.directory ?: continue
+                val name = if (volume.isPrimary) "Dahili depolama" else volume.getDescription(app)
+                places.put(JSONObject().put("name", name).put("path", dir.path))
+            }
+        }
+        return places.toString()
+    }
+
+    // -------------------------------------------------------- requests
+
+    fun networkChanged() = scope.launch { if (started) runCatching { request("network") } }
+
+    suspend fun ping(id: String) { call("ping", "id" to id) }
+    suspend fun unpair(id: String) { call("unpair", "id" to id) }
+    suspend fun inviteName(text: String) = (call("invite", "text" to text) as JSONObject).getString("name")!!
+    suspend fun pairMessage(text: String) = (call("pairMessage", "text" to text) as JSONArray).toBytes()
+    suspend fun pair(text: String, key: ByteArray, signature: ByteArray) {
+        call("pair", "text" to text, "fingerKey" to bytes(key), "signature" to bytes(signature))
+    }
+    suspend fun challenge(id: String) = (call("challenge", "id" to id) as JSONArray).toBytes()
+    suspend fun unlock(id: String, signature: ByteArray) { call("unlock", "id" to id, "signature" to bytes(signature)) }
+    suspend fun remotePlaces(id: String) =
+        (call("places", "id" to id) as JSONArray).map { Place(it.getString("name"), it.getString("path")) }
+    suspend fun list(id: String, path: String) = (call("list", "id" to id, "path" to path) as JSONArray).map {
+        Entry(it.getString("name"), it.getString("path"), it.getBoolean("isDir"), it.getLong("size"), it.getBoolean("hidden"), it)
+    }
+
+    /** The file browser was closed: ask for the fingerprint next time. */
+    fun lock() = scope.launch {
+        // A running copy still needs access; it locks when it ends.
+        if (started && transfer.value !is Transfer.Running) runCatching { request("lock") }
+    }
+
+    // ------------------------------------------------------- transfers
+
+    private fun run(toComputer: Boolean, work: suspend (Long, Boolean) -> Any?, drop: () -> Unit = {}, after: () -> Unit = {}) {
+        if (transfer.value is Transfer.Running) {
+            drop()
+            Notifications.busy(app)
+            return
+        }
+        (transfer.value as? Transfer.Ask)?.drop?.invoke()
+        fun go(allowMobile: Boolean) {
+            val job = System.currentTimeMillis()
+            transfer.value = Transfer.Running(job, toComputer)
+            scope.launch {
+                transfer.value = try {
+                    ensure()
+                    val r = work(job, allowMobile) as JSONObject
+                    if (r.getString("status") == "mobileData") {
+                        Transfer.Ask(r.getLong("bytes"), { go(true) }, { drop(); transfer.value = null })
+                    } else {
+                        val copied = r.getInt("copied")
+                        val errors = r.getJSONArray("errors").let { e -> List(e.length()) { e.getString(it) } }
+                        Transfer.Done(if (toComputer) "$copied dosya bilgisayara gönderildi." else "$copied dosya telefona indirildi.", errors)
+                    }
+                } catch (e: Exception) {
+                    Transfer.Failed(if (e.message == LOCKED) "Kilit yeniden devreye girdi. Parmak izini gösterip yeniden dene." else e.message ?: "$e")
+                }
+                if (transfer.value !is Transfer.Ask) after()
+            }
+        }
+        go(false)
+    }
+
+    fun cancel() {
+        val t = transfer.value as? Transfer.Running ?: return
+        scope.launch { runCatching { request("cancel", "job" to t.job) } }
+    }
+
+    /**
+     * Opens the files at once, because the right to read files that another
+     * app shared ends when our screen closes.
+     */
+    fun send(id: String, uris: List<Uri>) {
+        fun open(uri: Uri) = runCatching {
+            // Never send our own private files, even if an app asks for it.
+            require(uri.scheme == "content")
+            var name = "dosya"
+            var size = -1L
+            app.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use {
+                if (it.moveToFirst()) {
+                    name = it.getString(0) ?: name
+                    if (!it.isNull(1)) size = it.getLong(1)
+                }
+            }
+            val file = app.contentResolver.openFileDescriptor(uri, "r")!!
+            // Some apps report a wrong size; a pipe has none.
+            size = if (file.statSize >= 0) file.statSize else size.takeIf { file.statSize >= 0 } ?: -1
+            Triple(name, size, file)
+        }.getOrNull()
+
+        val files = uris.map(::open)
+        val opened = files.filterNotNull()
+        val unread = files.size - opened.size
+        if (opened.isEmpty()) {
+            transfer.value = Transfer.Failed("Dosyalar okunamadı.")
+            return
+        }
+        run(
+            toComputer = true,
+            work = { job, allowMobile ->
+                // Duplicates, so that the originals survive a question about mobile data.
+                val fds = opened.map { it.third.dup().detachFd() }.toIntArray()
+                val r = parse(
+                    Native.send(id, job, opened.map { it.first }.toTypedArray(), opened.map { it.second }.toLongArray(), fds, allowMobile)
+                ) as JSONObject
+                if (unread > 0) r.optJSONArray("errors")?.put("$unread dosya okunamadı.")
+                r
+            },
+            drop = { opened.forEach { it.third.close() } },
+            after = { opened.forEach { it.third.close() } },
+        )
+    }
+
+    fun fetch(id: String, items: List<Entry>) = run(
+        toComputer = false,
+        work = { job, allowMobile ->
+            inbox.mkdirs()
+            request(
+                "fetch", "id" to id, "job" to job, "items" to JSONArray(items.map { it.json }), "dest" to inbox.path, "allowMobile" to allowMobile,
+            )
+        },
+        after = {
+            MediaScannerConnection.scanFile(app, arrayOf(inbox.path), null, null)
+            if (!browsing) lock()
+        },
+    )
+
+    /** Is the file browser on screen? */
+    @Volatile var browsing = false
+}

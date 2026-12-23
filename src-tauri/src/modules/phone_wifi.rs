@@ -77,12 +77,12 @@ fn open_port(serial: &str) -> Result<Option<u16>, String> {
 
 /// Default gateways of this computer. On a hotspot, that is the phone.
 #[cfg(not(windows))]
-fn gateways() -> Vec<Ipv4Addr> {
+pub fn gateways() -> Vec<Ipv4Addr> {
     parse_proc_route(&std::fs::read_to_string("/proc/net/route").unwrap_or_default())
 }
 
 #[cfg(windows)]
-fn gateways() -> Vec<Ipv4Addr> {
+pub fn gateways() -> Vec<Ipv4Addr> {
     crate::ffmpeg::command(&"route".into())
         .args(["print", "-4", "0.0.0.0"])
         .output()

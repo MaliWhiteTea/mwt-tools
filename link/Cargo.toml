@@ -1,0 +1,16 @@
+[package]
+name = "mwt-link"
+version = "0.1.0"
+description = "Device pairing and encrypted file transfer shared by the MWT Tools desktop and Android apps"
+edition = "2024"
+
+[dependencies]
+iroh = { version = "1.7", default-features = false, features = ["tls-ring"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "fs", "io-util", "sync", "time"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ring = "0.17"
+data-encoding = "2"
+
+[dev-dependencies]
+tempfile = "3"

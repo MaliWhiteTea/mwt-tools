@@ -846,8 +846,8 @@ pub async fn phone_status() -> Result<PhoneStatus, String> {
 
 #[derive(Serialize)]
 pub struct Place {
-    name: String,
-    path: String,
+    pub name: String,
+    pub path: String,
 }
 
 #[tauri::command]
@@ -897,7 +897,7 @@ fn drives() -> Vec<Place> {
         .collect()
 }
 
-fn find_local_places(app: &AppHandle) -> Vec<Place> {
+pub fn find_local_places(app: &AppHandle) -> Vec<Place> {
     let p = app.path();
     [
         ("Ev", p.home_dir()),

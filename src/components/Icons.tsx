@@ -71,3 +71,10 @@ export const RefreshIcon = () => (
     <path d="M21 3v5h-5" />
   </svg>
 );
+export const DevicesIcon = () => (
+  <svg {...base}>
+    <path d="M13 17H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v1" />
+    <path d="M7 21h6" />
+    <rect x="16" y="10" width="6" height="11" rx="1.5" />
+  </svg>
+);

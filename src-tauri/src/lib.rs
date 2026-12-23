@@ -10,7 +10,7 @@ mod ffmpeg;
 mod modules;
 
 #[cfg(any(target_os = "linux", windows))]
-use modules::phone;
+use modules::{devices, phone};
 use modules::video;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -19,7 +19,22 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .manage(video::ExportState::default());
     #[cfg(any(target_os = "linux", windows))]
-    let builder = builder.manage(phone::PhoneState::default());
+    let builder = builder
+        // Must come first: a second start only shows the running app.
+        .plugin(tauri_plugin_single_instance::init(|app, args, _| {
+            if !args.iter().any(|a| a == devices::HIDDEN) {
+                devices::show_window(app);
+            }
+        }))
+        .plugin(tauri_plugin_autostart::init(Default::default(), Some(vec![devices::HIDDEN])))
+        .plugin(tauri_plugin_notification::init())
+        .manage(phone::PhoneState::default())
+        .manage(devices::DevicesState::default())
+        .setup(|app| {
+            devices::setup(app.handle());
+            Ok(())
+        })
+        .on_window_event(devices::on_window_event);
     builder
         .invoke_handler(tauri::generate_handler![
             ffmpeg::ffmpeg_status,
@@ -54,6 +69,34 @@ pub fn run() {
             phone::wifi::phone_wifi_reconnect,
             #[cfg(any(target_os = "linux", windows))]
             phone::wifi::phone_wifi_close,
+            #[cfg(any(target_os = "linux", windows))]
+            devices::devices_status,
+            #[cfg(any(target_os = "linux", windows))]
+            devices::devices_invite,
+            #[cfg(any(target_os = "linux", windows))]
+            devices::devices_cancel_invite,
+            #[cfg(any(target_os = "linux", windows))]
+            devices::devices_unpair,
+            #[cfg(any(target_os = "linux", windows))]
+            devices::devices_ping,
+            #[cfg(any(target_os = "linux", windows))]
+            devices::devices_places,
+            #[cfg(any(target_os = "linux", windows))]
+            devices::devices_list,
+            #[cfg(any(target_os = "linux", windows))]
+            devices::devices_photo,
+            #[cfg(any(target_os = "linux", windows))]
+            devices::devices_send,
+            #[cfg(any(target_os = "linux", windows))]
+            devices::devices_fetch,
+            #[cfg(any(target_os = "linux", windows))]
+            devices::devices_cancel,
+            #[cfg(any(target_os = "linux", windows))]
+            devices::devices_set_relay,
+            #[cfg(any(target_os = "linux", windows))]
+            devices::devices_set_autostart,
+            #[cfg(any(target_os = "linux", windows))]
+            devices::devices_open_inbox,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

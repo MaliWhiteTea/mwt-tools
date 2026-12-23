@@ -3,7 +3,7 @@ import { FormEvent, ReactNode, useEffect, useRef, useState } from "react";
 import { Device, Entry, OnConflict } from "./api";
 import { Wifi } from "./wifi";
 
-function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
+export function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     ref.current?.showModal();

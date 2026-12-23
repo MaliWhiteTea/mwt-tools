@@ -1,0 +1,11 @@
+.gradle/
+.kotlin/
+build/
+local.properties
+/rust/target/
+/app/src/main/jniLibs/
+# Signing keys must never be committed.
+*.jks
+*.keystore
+keystore.properties
+*.apk

@@ -16,6 +16,7 @@ import {
   phoneStatus,
   PhoneStatus,
   phoneTransfer,
+  photoBytes,
   Place,
 } from "./api";
 import { ConflictDialog, DeleteDialog, NameDialog, WifiDialog } from "./Dialogs";
@@ -285,7 +286,7 @@ export function PhoneTool() {
 function Preview({ pane, serial }: { pane: Pane; serial: string | null }) {
   const [entry, ...more] = pane.selection;
   if (!entry || more.length || entry.isDir || !photoType(entry.name)) return null;
-  return <PhotoPreview key={entry.path} entry={entry} serial={serial} />;
+  return <PhotoPreview key={`${serial}:${entry.path}`} entry={entry} load={(e) => photoBytes(serial, e)} />;
 }
 
 function JobBar({ job, onClose }: { job: Job; onClose: () => void }) {
