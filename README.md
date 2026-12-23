@@ -45,6 +45,21 @@ Uygulama ana ekrandaki **kategorilerden** oluşur. Bir kategoriye tıklayınca o
 | Yeni dosyaya kaydetme | Orijinal dosyaya dokunulmaz, sonuç yeni bir MP4 olarak yazılır |
 | İlerleme ve iptal | Kaydederken yüzde gösterilir, istersen iptal edersin |
 
+### 📱 Telefon (yalnızca Linux)
+
+Android telefonla bilgisayar arasında USB kablosuyla dosya aktarır. Kart diğer işletim sistemlerinde görünmez.
+
+| Özellik | Açıklama |
+| --- | --- |
+| İki panel | Solda bilgisayar, sağda telefon. Dosya ve klasörler iki yönde kopyalanır, orijinali yerinde kalır |
+| İlerleme ve iptal | İptal edince yarım dosya kalmaz |
+| Aynı isimli dosyalar | Üzerine yazmadan önce sorar: üzerine yaz, atla ya da ikisini de tut |
+| Telefonda düzenleme | Silme, yeniden adlandırma, yeni klasör |
+| Yedekli silme | Silmeden önce bilgisayara yedekler. Yedek eksikse hiçbir şey silinmez |
+| Fotoğraf önizleme | Yalnızca seçtiğin fotoğraf okunur |
+
+Root gerekmez. Dahili depolama ve SD karttaki ortak dosyalara erişir; uygulamaların özel verilerine Android izin vermez.
+
 ## Ekran görüntüleri
 
 | Koyu tema | Açık tema |
@@ -65,6 +80,12 @@ curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 ```
 
 > **Not:** `gst-plugins-good` ve `gst-plugins-bad` uygulama içindeki video önizlemesi için gereklidir. Bunlar olmadan kaydetme çalışır ama önizleme açılmaz.
+
+**Telefon** kategorisi için ayrıca:
+
+```bash
+sudo pacman -S --needed android-tools android-udev
+```
 
 ### Diğer Linux dağıtımları
 
@@ -97,11 +118,19 @@ Hazır paketler `src-tauri/target/release/bundle/` klasörüne yazılır (Linux'
 
 ## Kullanım
 
+### Video
+
 1. Ana ekranda **Video** kartına tıkla.
 2. **Video seç** ile dosyanı aç.
 3. Hızı kaydırıcıyla, `0.5x`, `2x`, `100x` gibi düğmelerle ya da kutucuğa istediğin sayıyı yazarak ayarla. Yeni süre altta görünür.
 4. İstersen **Ses** düğmesiyle sesi kapat.
 5. **Yeni dosya olarak kaydet** ile kaydedeceğin yeri seç. Dosya adı ayarlara göre otomatik önerilir, örneğin `tatil_2x_sessiz.mp4`.
+
+### Telefon
+
+1. Telefonda **Ayarlar › Telefon hakkında** bölümünde yapı numarasına (Xiaomi'de OS sürümüne) 7 kez dokun, sonra **Geliştirici seçenekleri** içinden **USB hata ayıklama**yı aç. Bu bir kez yapılır.
+2. Kabloyu tak, telefonda çıkan soruya izin ver ve uygulamada **Telefon** kartını aç.
+3. Bir panelde dosyaları seç (Ctrl ve Shift ile çoklu seçim olur), diğer panelde hedef klasörü aç, ortadaki **Telefona** ya da **Bilgisayara** düğmesine bas.
 
 ## Proje yapısı
 
@@ -117,6 +146,7 @@ mwt-tools/
 │   └── categories/
 │       ├── registry.ts          Ana ekrandaki kategorilerin listesi
 │       ├── types.ts             Kategori tanımı
+│       ├── phone/               Telefon kategorisi (yalnızca Linux)
 │       └── video/               Video kategorisi
 │           ├── VideoTool.tsx    Ekran
 │           ├── api.ts           Backend çağrıları
@@ -125,7 +155,9 @@ mwt-tools/
     └── src/
         ├── lib.rs               Komutların kaydı
         ├── ffmpeg.rs            FFmpeg'i bulma ve çalıştırma
+        ├── adb.rs               adb komutları ve dosya aktarım protokolü
         └── modules/
+            ├── phone.rs         Telefon: listeleme, kopyalama, yedekli silme
             └── video.rs         Video bilgisi okuma ve dışa aktarma
 ```
 
@@ -144,6 +176,12 @@ cargo test
 ```
 
 Testler örnek videolar üretir, 2x, 0.25x (sessiz), 4x, 8x ve 100x hızla dışa aktarır, çıkan dosyaların süresini ve sesini kontrol eder.
+
+Telefon testi bağlı bir telefon ister ve yalnızca kendi açtığı klasörde çalışır. Seri numarasını `adb devices` gösterir:
+
+```bash
+MWT_TEST_PHONE=<seri-no> cargo test real_phone -- --ignored
+```
 
 ## Yeni kategori eklemek
 
@@ -193,6 +231,8 @@ Windows'ta derlemek için [Tauri'nin Windows gereksinimlerini](https://v2.tauri.
 ## Yol haritası
 
 - [x] Video: sınırsız hız değiştirme ve ses kapatma
+- [x] Telefon: USB ile dosya aktarımı (Linux)
+- [ ] Telefon: Wi-Fi ile bağlantı
 - [ ] Video: kırpma, format dönüştürme, sıkıştırma
 - [ ] Yeni kategoriler (görsel, PDF, ses, not)
 - [ ] Yerel yapay zekâ desteği (Ollama / llama.cpp ile, yine internetsiz)

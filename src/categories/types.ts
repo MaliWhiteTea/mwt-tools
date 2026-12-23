@@ -12,4 +12,6 @@ export interface Category {
   icon: ReactNode;
   /** Rendered when the user opens the category. Omit to show "Yakında". */
   component?: ComponentType;
+  /** Hide the category on other systems. */
+  linuxOnly?: boolean;
 }
