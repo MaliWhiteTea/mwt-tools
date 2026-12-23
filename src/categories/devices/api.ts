@@ -3,6 +3,9 @@ import { listen } from "@tauri-apps/api/event";
 import { useSyncExternalStore } from "react";
 import { Entry, OnConflict, Place } from "../phone/api";
 
+/** How data reaches a device. Only "local" costs no internet data. */
+export type Route = "local" | "internet" | "relay";
+
 export interface PairedDevice {
   id: string;
   name: string;
@@ -40,7 +43,7 @@ export const devicesStatus = () => invoke<DevicesStatus>("devices_status");
 export const devicesInvite = () => invoke<string>("devices_invite");
 export const devicesCancelInvite = () => invoke<void>("devices_cancel_invite");
 export const devicesUnpair = (id: string) => invoke<void>("devices_unpair", { id });
-export const devicesPing = (id: string) => invoke<void>("devices_ping", { id });
+export const devicesPing = (id: string) => invoke<Route>("devices_ping", { id });
 export const devicesPlaces = (id: string) => invoke<Place[]>("devices_places", { id });
 export const devicesList = (id: string, path: string) => invoke<Entry[]>("devices_list", { id, path });
 export const devicesRename = (id: string, path: string, name: string) => invoke<void>("devices_rename", { id, path, name });

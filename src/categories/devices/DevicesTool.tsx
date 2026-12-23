@@ -27,6 +27,7 @@ import {
   devicesUnpair,
   Job,
   onDeviceEvent,
+  Route,
   PairedDevice,
   startJob,
   useJob,
@@ -40,6 +41,12 @@ const CABLE = "cable";
 let lastChosen = "";
 
 type Reach = { id: string; state: "searching" } | { id: string; state: "away"; error: string } | { id: string; state: "here"; places: Place[] };
+
+const ROUTES: Record<Route, string> = {
+  local: "Doğrudan, aynı ağda",
+  internet: "Doğrudan, internet üzerinden",
+  relay: "Sunucu üzerinden",
+};
 
 export function DevicesTool() {
   const [status, setStatus] = useState<DevicesStatus | null>(null);
@@ -146,6 +153,7 @@ function Welcome({ onPair, onCable }: { onPair: () => void; onCable: () => void 
 function Browser({ device }: { device: PairedDevice }) {
   const [pcPlaces, setPcPlaces] = useState<Place[]>(NO_PLACES);
   const [reach, setReach] = useState<Reach>({ id: device.id, state: "searching" });
+  const [route, setRoute] = useState<Route | null>(null);
   const [attempt, setAttempt] = useState(0);
   const [dialog, setDialog] = useState<"delete" | "rename" | "mkdir" | null>(null);
   const job = useJob();
@@ -163,9 +171,9 @@ function Browser({ device }: { device: PairedDevice }) {
     async function look() {
       if (document.visibilityState === "visible" && !running) {
         try {
-          if (here) {
-            await devicesPing(device.id);
-          } else {
+          const found = await devicesPing(device.id);
+          if (active) setRoute(found);
+          if (!here) {
             const places = await devicesPlaces(device.id);
             if (active) setReach({ id: device.id, state: "here", places });
           }
@@ -271,6 +279,11 @@ function Browser({ device }: { device: PairedDevice }) {
           }
         />
       </div>
+      {here && route && (
+        <p className="muted route" title="Aynı ağdayken dosyalar internete çıkmaz.">
+          Bağlantı: {ROUTES[route]}
+        </p>
+      )}
       <JobBar job={job} />
       {job.kind === "ask" && (
         <Modal title="Mobil veri kullanılsın mı?" onClose={closeJob}>

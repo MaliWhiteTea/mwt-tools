@@ -57,11 +57,11 @@ Bilgisayarla, MWT Tools Android uygulaması kurulu telefonu bir kez eşler. Sonr
 | --- | --- |
 | QR kodla eşleme | Bir kez yapılır, tek tıkla kaldırılır |
 | İki yönde gönderme | Bilgisayardan panellerle, telefondan **Paylaş** menüsüyle ya da uygulamadan |
-| Dosyalara göz atma | Bilgisayardan telefona, telefondan bilgisayara |
+| Dosyalara göz atma | Bilgisayardan telefona, telefondan bilgisayara. Telefonda sıralama ve alt klasörlerde arama |
 | Telefonda düzenleme | Bilgisayardan yeni klasör, yeniden adlandırma ve silme. Silmeden önce bilgisayara yedekler |
 | Parmak izi | Telefonda bilgisayarın dosyaları yalnızca parmak iziyle açılır, PIN kabul edilmez |
 | Hep açık | Bilgisayarda simge olarak bekler, telefonda sessiz bir bildirimle çalışır |
-| Mobil veri | 50 MB'tan büyük aktarımlarda önce sorar |
+| Mobil veri | Büyük aktarımlarda önce sorar. Sınır telefondan ayarlanır, başta 50 MB'tır |
 
 Aynı adda dosya varsa bilgisayar ne yapacağını sorar. Telefondan gönderirken hiçbir dosyanın üzerine yazılmaz, yenisi `foto (2).jpg` olur.
 
@@ -175,6 +175,8 @@ Hazır paketler `src-tauri/target/release/bundle/` klasörüne yazılır (Linux'
 3. Telefonda **Bilgisayar eşle**'ye bas, kodu okut ve parmak izini göster.
 4. Telefondaki **Hep bağlı kalması için** listesindeki izinleri ver.
 
+Telefon uygulamasının **Ayarlar** ekranından indirme klasörünü, mobil veri sınırını, temayı, bildirimi ve telefonun adını değiştirebilirsin.
+
 Bilgisayardan gönderilenler telefonda açık olan klasöre, telefondan gönderilenler bilgisayarda **İndirilenler › MWT Tools** klasörüne yazılır. Eşledikten sonra pencereyi kapatınca uygulama arka planda çalışır; tamamen kapatmak için simgesinden **Çık**'a bas.
 
 Telefona yeni bir parmak izi eklenirse bilgisayara erişim iptal olur ve yeniden eşlemek gerekir. Böylece telefonun PIN'ini bilen biri kendi parmağını ekleyip bilgisayarına giremez.
@@ -188,6 +190,8 @@ Cihazlar farklı ağlardayken birbirini bir ara sunucuyla bulur. Kendi Ubuntu su
 ```
 
 nginx, certbot ve ufw kurulu olmalıdır; betik var olan sitelere dokunmaz. Bitince adresi ve erişim anahtarını **Cihazlarım › Ayarlar › Ara sunucu** bölümüne yaz. Telefon ayarı bilgisayardan, sonradan eşlediğin yeni bir bilgisayar da telefondan kendisi alır.
+
+Aynı ağda ya da hotspot'tayken dosyalar doğrudan gider, ara sunucudan geçmez ve internet harcamaz. O anki yol **Cihazlarım**'da ve telefonda yazar.
 
 Ara sunucu dosyaların içeriğini göremez. Bağlanan cihazların IP adreslerini, bağlantı zamanını ve aktarılan veri miktarını görebilir.
 

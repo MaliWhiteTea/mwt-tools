@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use crate::files::{self, From, Source};
 use crate::proto::{self, Amount, Entry, Reply, Request};
 use crate::serve::{blocking, copy_out, save_stream};
-use crate::{ASK_ABOVE, Active, Conn, Event, Link, unexpected};
+use crate::{ASK_ABOVE, Active, Conn, Event, Link, Route, unexpected};
 
 pub const CANCELLED: &str = "İptal edildi.";
 
@@ -160,15 +160,15 @@ impl Link {
         }
     }
 
-    async fn costs_mobile_data(&self, conn: &Conn, bytes: u64, peer_metered: bool) -> bool {
-        bytes > ASK_ABOVE && (peer_metered || self.0.host.metered()) && !self.is_local(conn).await
-    }
-
-    async fn peer_metered(&self, conn: &Arc<Conn>) -> Result<bool, String> {
-        match self.ask_on(conn, &Request::Hello { about: self.about() }).await?.0 {
-            Reply::Hello { about } => Ok(about.metered),
-            other => Err(unexpected(other)),
-        }
+    /// The smallest limit of those devices that are on mobile data decides.
+    async fn costs_mobile_data(&self, conn: &Arc<Conn>, bytes: u64) -> Result<bool, String> {
+        let own = self.about();
+        let peer = match self.ask_on(conn, &Request::Hello { about: own.clone() }).await?.0 {
+            Reply::Hello { about } => about,
+            other => return Err(unexpected(other)),
+        };
+        let limit = [own, peer].iter().filter(|a| a.metered).map(|a| a.ask_above.unwrap_or(ASK_ABOVE)).min();
+        Ok(limit.is_some_and(|l| bytes > l) && self.settle(conn).await != Route::Local)
     }
 
     /// Ask about mobile data and files with the same name, unless that has
@@ -177,10 +177,10 @@ impl Link {
         if options.on_conflict == OnConflict::Ask && !taken.is_empty() {
             return Ok(Some(Outcome::Conflicts { count: taken.len(), names: taken.iter().take(50).cloned().collect() }));
         }
+        let conn = job.or_cancel(self.connect(id)).await?;
+        self.settle(&conn).await;
         if !options.allow_mobile {
-            let conn = job.or_cancel(self.connect(id)).await?;
-            let metered = job.or_cancel(self.peer_metered(&conn)).await?;
-            if self.costs_mobile_data(&conn, job.total_bytes, metered).await {
+            if job.or_cancel(self.costs_mobile_data(&conn, job.total_bytes)).await? {
                 return Ok(Some(Outcome::MobileData { bytes: job.total_bytes }));
             }
         }

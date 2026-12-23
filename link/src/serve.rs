@@ -1,6 +1,8 @@
 //! Answering requests of paired devices.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::time::{Duration, Instant};
 
 use iroh::EndpointId;
@@ -59,7 +61,7 @@ impl Link {
 
     /// `None` when the answer has already been sent.
     async fn reply(&self, peer: &Peer, request: Request, send: &mut SendStream, recv: &mut RecvStream) -> Result<Option<Reply>, String> {
-        let private = matches!(request, Request::Places | Request::List { .. } | Request::Read { .. });
+        let private = matches!(request, Request::Places | Request::List { .. } | Request::Search { .. } | Request::Read { .. });
         if private && !self.may_browse(peer) {
             return Ok(Some(Reply::Locked));
         }
@@ -94,6 +96,20 @@ impl Link {
             Request::List { path } => {
                 let path = self.resolve(path).await?;
                 Reply::List { entries: blocking(move || files::list(&path)).await? }
+            }
+            Request::Search { path, text, hidden } => {
+                let path = self.resolve(path).await?;
+                let gone = Arc::new(AtomicBool::new(false));
+                let flag = gone.clone();
+                let search = blocking(move || files::search(&path, &text, hidden, &|| flag.load(SeqCst)));
+                tokio::select! {
+                    found = search => Reply::Found { found: found? },
+                    // The phone searches for something else by now.
+                    _ = send.stopped() => {
+                        gone.store(true, SeqCst);
+                        return Ok(None);
+                    }
+                }
             }
             Request::Read { path } => {
                 let path = self.resolve(path).await?;
@@ -131,7 +147,7 @@ impl Link {
                 let chosen = into.is_some();
                 let base = match into {
                     Some(into) => self.resolve(into).await?,
-                    None => self.0.inbox.clone(),
+                    None => self.settings().inbox,
                 };
                 let target = files::below(&base, &name);
                 if target == base {

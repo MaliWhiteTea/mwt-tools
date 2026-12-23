@@ -1,13 +1,14 @@
 //! Listing, storing, renaming and deleting files. An existing file is only
 //! replaced or deleted when the user asked for exactly that.
 
+use std::collections::VecDeque;
 use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
-use crate::proto::{Amount, Entry};
+use crate::proto::{Amount, Entry, Found};
 
 /// Paths are written with "/" on every system.
 pub fn slashed(path: &Path) -> Option<String> {
@@ -58,6 +59,53 @@ pub fn list(path: &Path) -> Result<Vec<Entry>, String> {
             })
         })
         .collect())
+}
+
+/// Compares names the way people search: "ISTANBUL", "İstanbul" and
+/// "ıstanbul" are the same.
+fn folded(text: &str) -> String {
+    text.to_lowercase().chars().filter(|c| *c != '\u{307}').map(|c| if c == 'ı' { 'i' } else { c }).collect()
+}
+
+const FOUND_LIMIT: usize = 500;
+const SEARCH_TIME: Duration = Duration::from_secs(20);
+
+/// Nearest matches first. `stop` is asked often, for when nobody waits
+/// for the answer any more.
+pub fn search(base: &Path, text: &str, hidden: bool, stop: &dyn Fn() -> bool) -> Result<Found, String> {
+    let wanted = folded(text.trim());
+    if wanted.is_empty() {
+        return Err("Aranacak bir ad yaz.".into());
+    }
+    let until = Instant::now() + SEARCH_TIME;
+    let mut entries = Vec::new();
+    let mut open = VecDeque::from([base.to_path_buf()]);
+    // The first folder has to be readable, others are skipped if they are not.
+    list(base)?;
+    while let Some(dir) = open.pop_front() {
+        if stop() || Instant::now() > until {
+            return Ok(Found { entries, complete: false });
+        }
+        // These are not real files, and there are endless amounts of them.
+        if cfg!(target_os = "linux") && ["/proc", "/sys", "/dev", "/run/user"].iter().any(|p| dir == Path::new(p)) {
+            continue;
+        }
+        for e in list(&dir).unwrap_or_default() {
+            if e.hidden && !hidden {
+                continue;
+            }
+            if e.is_dir && !e.is_link {
+                open.push_back(PathBuf::from(&e.path));
+            }
+            if folded(&e.name).contains(&wanted) {
+                entries.push(e);
+                if entries.len() == FOUND_LIMIT {
+                    return Ok(Found { entries, complete: false });
+                }
+            }
+        }
+    }
+    Ok(Found { entries, complete: true })
 }
 
 /// A name that every system accepts. Never returns "", "." or "..".

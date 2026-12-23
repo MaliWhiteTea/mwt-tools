@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
 
-use mwt_link::{Config, EndpointId, Entry, Event, Host, Kind, Link, OnConflict, Options, Outcome, PORT, Peer, Place, Relay, RelayState};
+use mwt_link::{ASK_ABOVE, Config, EndpointId, Entry, Event, Host, Kind, Link, OnConflict, Options, Outcome, PORT, Peer, Place, Relay, RelayState, Route, Settings};
 use serde::Serialize;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -137,11 +137,10 @@ pub async fn link(app: &AppHandle) -> Result<Link, String> {
     }
     let dir = data_dir(app)?;
     let config = Config {
-        name: computer_name(),
+        settings: Settings { name: computer_name(), inbox: inbox(app)?, ask_above: ASK_ABOVE },
         kind: Kind::Pc,
         secret_key: secret_key(&dir.join("key"))?,
         store: dir.join("peers.json"),
-        inbox: inbox(app)?,
         port: PORT,
     };
     Ok(link.insert(Link::start(config, Desktop(app.clone())).await?).clone())
@@ -329,7 +328,7 @@ pub async fn devices_unpair(app: AppHandle, id: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub async fn devices_ping(app: AppHandle, id: String) -> Result<(), String> {
+pub async fn devices_ping(app: AppHandle, id: String) -> Result<Route, String> {
     link(&app).await?.ping(parse(&id)?).await
 }
 
