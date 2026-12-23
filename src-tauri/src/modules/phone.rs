@@ -512,6 +512,12 @@ impl Drop for Busy {
 #[derive(Default)]
 pub struct PhoneState(Arc<Control>);
 
+impl PhoneState {
+    pub fn running(&self) -> bool {
+        self.0.busy.load(SeqCst)
+    }
+}
+
 #[derive(Clone, Serialize, Debug)]
 #[serde(rename_all = "camelCase")]
 struct Progress {

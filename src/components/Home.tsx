@@ -1,4 +1,5 @@
 import { categories } from "../categories/registry";
+import { Updates } from "./Updates";
 
 export function Home({ onOpen }: { onOpen: (id: string) => void }) {
   return (
@@ -20,6 +21,7 @@ export function Home({ onOpen }: { onOpen: (id: string) => void }) {
           </button>
         ))}
       </div>
+      <Updates />
     </>
   );
 }

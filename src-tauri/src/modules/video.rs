@@ -27,6 +27,13 @@ pub struct ExportState {
     cancelled: Arc<Mutex<bool>>,
 }
 
+impl ExportState {
+    #[cfg(any(target_os = "linux", windows))]
+    pub fn running(&self) -> bool {
+        self.child.lock().unwrap().is_some()
+    }
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VideoInfo {

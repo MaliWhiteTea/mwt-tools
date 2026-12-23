@@ -8,6 +8,8 @@
 mod adb;
 mod ffmpeg;
 mod modules;
+#[cfg(any(target_os = "linux", windows))]
+mod updates;
 
 #[cfg(any(target_os = "linux", windows))]
 use modules::{devices, phone};
@@ -15,6 +17,10 @@ use modules::video;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(any(target_os = "linux", windows))]
+    if updates::finish() {
+        return;
+    }
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(video::ExportState::default());
@@ -30,8 +36,10 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .manage(phone::PhoneState::default())
         .manage(devices::DevicesState::default())
+        .manage(updates::UpdateState::default())
         .setup(|app| {
             devices::setup(app.handle());
+            updates::setup(app.handle());
             Ok(())
         })
         .on_window_event(devices::on_window_event);
@@ -103,6 +111,20 @@ pub fn run() {
             devices::devices_set_autostart,
             #[cfg(any(target_os = "linux", windows))]
             devices::devices_open_inbox,
+            #[cfg(any(target_os = "linux", windows))]
+            updates::update_works,
+            #[cfg(any(target_os = "linux", windows))]
+            updates::update_status,
+            #[cfg(any(target_os = "linux", windows))]
+            updates::update_check,
+            #[cfg(any(target_os = "linux", windows))]
+            updates::update_download,
+            #[cfg(any(target_os = "linux", windows))]
+            updates::update_install,
+            #[cfg(any(target_os = "linux", windows))]
+            updates::update_go_back,
+            #[cfg(any(target_os = "linux", windows))]
+            updates::update_set_auto,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

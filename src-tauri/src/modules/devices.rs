@@ -16,6 +16,7 @@ use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_notification::NotificationExt;
 
 use super::phone;
+use crate::updates;
 
 /// Started at login with this argument, the app only shows its tray icon.
 pub const HIDDEN: &str = "--hidden";
@@ -128,7 +129,7 @@ fn secret_key(path: &Path) -> Result<[u8; 32], String> {
 }
 
 /// The running connection service, started when it is first needed.
-async fn link(app: &AppHandle) -> Result<Link, String> {
+pub async fn link(app: &AppHandle) -> Result<Link, String> {
     let state = app.state::<DevicesState>();
     let mut link = state.link.lock().await;
     if let Some(link) = &*link {
@@ -147,7 +148,7 @@ async fn link(app: &AppHandle) -> Result<Link, String> {
 }
 
 /// Someone without paired devices gets no background service at all.
-fn has_peers(app: &AppHandle) -> bool {
+pub fn has_peers(app: &AppHandle) -> bool {
     #[derive(serde::Deserialize)]
     struct Saved {
         peers: Vec<serde_json::Value>,
@@ -169,12 +170,12 @@ pub fn show_window(app: &AppHandle) {
     // On Windows, creating a window inside an event handler (tray, second
     // start) would block forever, so it is done from another thread.
     let app = app.clone();
-    std::thread::spawn(move || create_window(&app));
+    std::thread::spawn(move || create_window(&app, true));
 }
 
-fn create_window(app: &AppHandle) {
+fn create_window(app: &AppHandle, visible: bool) {
     let config = app.config().app.windows[0].clone();
-    if let Err(e) = WebviewWindowBuilder::from_config(app, &config).and_then(|b| b.build()) {
+    if let Err(e) = WebviewWindowBuilder::from_config(app, &config).and_then(|b| b.visible(visible).build()) {
         eprintln!("window: {e}");
     }
 }
@@ -242,8 +243,9 @@ pub fn setup(app: &AppHandle) {
         // Left over from a pairing that is gone.
         let _ = set_autostart(app, false);
         app.exit(0);
-    } else if !hidden {
-        create_window(app);
+    } else if !hidden || updates::on_trial() {
+        // A new version has to load its first page, also when nobody looks.
+        create_window(app, !hidden);
     }
 }
 

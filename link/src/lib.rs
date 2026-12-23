@@ -11,8 +11,9 @@ mod proto;
 mod serve;
 mod store;
 mod transfer;
+pub mod update;
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
@@ -113,6 +114,8 @@ struct Inner {
     locks: Mutex<HashMap<EndpointId, serve::Lock>>,
     jobs: Mutex<HashMap<u64, Arc<AtomicBool>>>,
     active: AtomicUsize,
+    /// Devices that said they are on mobile data.
+    metered: Mutex<HashSet<EndpointId>>,
 }
 
 struct Conn {
@@ -221,6 +224,7 @@ impl Link {
             locks: Default::default(),
             jobs: Default::default(),
             active: Default::default(),
+            metered: Default::default(),
         }));
         tokio::spawn(link.clone().accept_loop());
         tokio::spawn(link.clone().announce_loop());
@@ -242,6 +246,18 @@ impl Link {
     /// The app noticed a change of network (Android does not tell us).
     pub async fn network_changed(&self) {
         self.0.endpoint.network_change().await;
+    }
+
+    /// Is nothing being copied or read right now?
+    pub fn idle(&self) -> bool {
+        self.0.active.load(SeqCst) == 0
+    }
+
+    /// Does our internet come from a paired phone that is on mobile data?
+    pub fn behind_metered_phone(&self) -> bool {
+        let metered = self.0.metered.lock().unwrap().clone();
+        let gateways = self.0.host.neighbours();
+        self.peers().iter().any(|p| metered.contains(&p.id) && p.addrs.iter().any(|a| gateways.contains(&a.ip())))
     }
 
     // ----------------------------------------------------------- relay
@@ -295,6 +311,10 @@ impl Link {
 
     /// Take over what a paired device says about itself.
     async fn learn(&self, id: EndpointId, about: &About) {
+        {
+            let mut metered = self.0.metered.lock().unwrap();
+            if about.metered { metered.insert(id) } else { metered.remove(&id) };
+        }
         if self.0.store.seen(id, &about.name, &about.addrs).unwrap_or(false) {
             self.0.host.event(Event::Peers);
         }
