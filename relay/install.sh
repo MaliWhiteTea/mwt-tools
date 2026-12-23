@@ -75,7 +75,8 @@ cat > "$hook" <<HOOK
 [ -z "\$RENEWED_LINEAGE" ] || [ "\$RENEWED_LINEAGE" = "$live" ] || exit 0
 install -m 640 -g mwt-relay "$live/fullchain.pem" $DIR/cert.pem
 install -m 640 -g mwt-relay "$live/privkey.pem" $DIR/key.pem
-systemctl try-restart mwt-relay
+# On the first run the service does not exist yet.
+systemctl try-restart mwt-relay 2>/dev/null || true
 HOOK
 chmod 755 "$hook"
 "$hook"
