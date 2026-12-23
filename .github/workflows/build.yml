@@ -46,6 +46,10 @@ jobs:
           $env:MWT_TEST_PHONE = $env:PHONE
           cargo test real_phone -- --ignored --nocapture
           $failed = $LASTEXITCODE
+          if (!$failed) {
+            cargo test real_wifi -- --ignored --nocapture
+            $failed = $LASTEXITCODE
+          }
           adb kill-server
           exit $failed
         timeout-minutes: 30

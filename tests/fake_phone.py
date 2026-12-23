@@ -1,8 +1,9 @@
 """A pretend Android phone for automated tests, reachable with `adb connect`.
 
-It speaks the device side of the adb protocol (shell v2 and sync) and runs the
-commands in this computer's own shell, with /sdcard as its storage. On Windows
-that shell is Git Bash, whose files ignore upper/lower case just like a phone's.
+It speaks the device side of the adb protocol (shell v2, sync, tcpip and usb)
+and runs the commands in this computer's own shell, with /sdcard as its storage.
+On Windows that shell is Git Bash, whose files ignore upper/lower case just like
+a phone's.
 
 Usage: python fake_phone.py [port]
 """
@@ -22,7 +23,44 @@ BASH = r"C:\Program Files\Git\usr\bin\bash.exe" if WINDOWS else "/bin/bash"
 ROOT = r"C:\Program Files\Git" if WINDOWS else ""
 MAX_DATA = 256 * 1024
 PAUSE = 0.001  # Per block. Without it copies end before a test can cancel them.
+SERIAL = "SAHTE123"
 BANNER = b"device::ro.product.name=sahte;ro.product.model=Sahte Telefon;ro.product.device=sahte;features=shell_v2,cmd"
+
+
+def own_ip():
+    """This computer's network address. Nothing is sent."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        s.connect(("192.0.2.1", 9))
+        return s.getsockname()[0]
+
+
+class Wireless:
+    """The port a real phone opens after `adb tcpip` and closes after `adb usb`."""
+
+    server, port, phones = None, 0, set()
+
+    @classmethod
+    def restart(cls, port):
+        if cls.server:
+            if not WINDOWS:  # Linux keeps the port open while accept() waits.
+                cls.server.shutdown(socket.SHUT_RDWR)
+            cls.server.close()
+        cls.server, cls.port = None, port
+        for phone in list(cls.phones):  # adbd restarts, so every connection drops.
+            phone.drop()
+        if port:
+            cls.server = socket.create_server((own_ip(), port))
+            threading.Thread(target=accept, args=(cls.server,), daemon=True).start()
+
+
+def accept(server):
+    while True:
+        try:
+            connection, _ = server.accept()
+        except OSError:
+            return
+        connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        threading.Thread(target=Phone(connection).run, daemon=True).start()
 
 
 def read_exact(sock, n):
@@ -67,6 +105,13 @@ class Stream:
 class Phone:
     def __init__(self, sock):
         self.sock, self.lock, self.streams = sock, threading.Lock(), {}
+        Wireless.phones.add(self)
+
+    def drop(self):
+        try:
+            self.sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
 
     def send(self, command, arg0, arg1, data=b""):
         magic = struct.unpack("<I", command)[0] ^ 0xFFFFFFFF
@@ -97,6 +142,9 @@ class Phone:
         except (EOFError, OSError):
             for stream in list(self.streams.values()):
                 stream.closed()
+        finally:
+            Wireless.phones.discard(self)
+            self.sock.close()
 
     def serve(self, stream, service):
         try:
@@ -107,6 +155,10 @@ class Phone:
             elif kind == "sync":
                 self.send(b"OKAY", stream.local, stream.remote)
                 sync(stream)
+            elif kind in ("tcpip", "usb"):
+                self.send(b"OKAY", stream.local, stream.remote)
+                stream.write(b"restarting\n")
+                threading.Timer(0.3, Wireless.restart, [int(rest or 0)]).start()
             else:
                 print("unknown service:", service, flush=True)
         except (EOFError, OSError):
@@ -121,7 +173,11 @@ class Phone:
 
 def shell(stream, script):
     env = {**os.environ, "LC_ALL": "C.UTF-8"}
-    source = f"export PATH=/usr/bin:$PATH\n{script}\n".encode()
+    phone_commands = f"""
+        getprop() {{ case $1 in ro.serialno) echo {SERIAL};; service.adb.tcp.port) echo {Wireless.port};; esac; }}
+        ip() {{ echo '9: wlan0    inet {own_ip()}/24 scope global wlan0'; }}
+    """
+    source = f"export PATH=/usr/bin:$PATH\n{phone_commands}\n{script}\n".encode()
     done = subprocess.run([BASH, "--noprofile", "--norc"], input=source, capture_output=True, env=env)
     for kind, data in ((1, done.stdout), (2, done.stderr)):
         for i in range(0, len(data), 32768):
@@ -177,10 +233,10 @@ def receive_file(stream, path):
     stream.write(struct.pack("<4sI", b"OKAY", 0))
 
 
-os.makedirs(ROOT + "/sdcard", exist_ok=True)
+try:
+    os.makedirs(ROOT + "/sdcard", exist_ok=True)
+except PermissionError:
+    print("no /sdcard: only the wireless test will work", flush=True)
 server = socket.create_server(("127.0.0.1", PORT))
 print(f"fake phone on 127.0.0.1:{PORT}", flush=True)
-while True:
-    connection, _ = server.accept()
-    connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-    threading.Thread(target=Phone(connection).run, daemon=True).start()
+accept(server)

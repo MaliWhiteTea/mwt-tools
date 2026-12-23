@@ -317,6 +317,14 @@ mod tests {
         println!("{phone:?}");
         let wireless = phone.address.to_string();
         let result = std::panic::catch_unwind(|| {
+            // The fake phone has no cable that comes back by itself.
+            if serial.parse::<SocketAddr>().is_ok() {
+                adb::disconnect(&serial);
+                adb::connect(&serial).unwrap();
+            }
+            while state_of(&serial).unwrap() != Some(DeviceState::Ready) {
+                sleep(PAUSE);
+            }
             assert_eq!(open(&serial).unwrap(), phone, "opening twice is fine");
             adb::disconnect(&wireless);
             assert_eq!(reconnect(&phone).unwrap(), phone);
