@@ -145,7 +145,11 @@ fn system_metered() -> bool {
 fn system_metered() -> bool {
     use windows::Networking::Connectivity::{NetworkCostType, NetworkInformation};
     let cost = || NetworkInformation::GetInternetConnectionProfile()?.GetConnectionCost()?.NetworkCostType();
-    cost().map_or(true, |cost| cost != NetworkCostType::Unrestricted)
+    let cost = cost();
+    if TESTING {
+        eprintln!("network cost: {cost:?}");
+    }
+    cost.map_or(true, |cost| cost != NetworkCostType::Unrestricted)
 }
 
 async fn metered(app: &AppHandle) -> bool {
@@ -236,7 +240,14 @@ pub fn setup(app: &AppHandle) {
             let state = app.state::<UpdateState>();
             let Ok(_working) = state.working.try_lock() else { continue };
             if now() >= next {
-                next = now() + if check(&app).await.is_ok() { CHECK_EVERY } else { RETRY_AFTER };
+                next = now()
+                    + match check(&app).await {
+                        Ok(()) => CHECK_EVERY,
+                        Err(e) => {
+                            eprintln!("update: {e}");
+                            RETRY_AFTER
+                        }
+                    };
             }
             let Some(update) = state.found.lock().unwrap().clone() else { continue };
             if saved(&app).attempted.as_ref() == Some(&update.version) {
@@ -253,7 +264,8 @@ pub fn setup(app: &AppHandle) {
                             "İnternetin mobil veri olabileceği için indirilmedi. İndirmek için uygulamayı aç.",
                         );
                     }
-                } else if download(&app).await.is_err() {
+                } else if let Err(e) = download(&app).await {
+                    eprintln!("update: {e}");
                     // Starts again where it stopped, but not every minute.
                     tokio::time::sleep(Duration::from_secs(10 * 60)).await;
                 }

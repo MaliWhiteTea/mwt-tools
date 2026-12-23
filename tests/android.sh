@@ -19,7 +19,7 @@ sign "$apk" "$work/app.apk"
 sign "$test_apk" "$work/test.apk"
 
 sudo chmod 666 /dev/kvm
-yes | sdkmanager --install "$image" emulator platform-tools >/dev/null
+(yes || true) | sdkmanager --install "$image" emulator platform-tools >/dev/null
 echo no | avdmanager create avd --name test --package "$image" --device pixel_6 >/dev/null
 emulator -avd test -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect >"$work/emulator.log" 2>&1 &
 trap 'adb emu kill >/dev/null 2>&1 || true' EXIT
