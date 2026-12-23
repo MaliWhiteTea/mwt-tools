@@ -52,7 +52,8 @@ try {
   await up.click();
   await pc.getByRole("button", { name: "Users" }).waitFor();
   await up.click();
-  await pc.getByRole("button", { name: "Windows", exact: true }).waitFor();
+  await pc.locator(".file-row").first().waitFor();
+  assert.match(await pc.getByLabel("Bilgisayar: konum").inputValue(), /^[A-Z]:\/$/);
   assert.ok(await up.isDisabled(), "a drive is the top");
   await shot("3-surucu");
   await pc.getByLabel("Bilgisayar: konum").selectOption({ label: "Ev" });
