@@ -70,7 +70,10 @@ jobs:
           Start-Process python -ArgumentList "tests\fake_phone.py", "5599" -RedirectStandardOutput phone2.log -RedirectStandardError phone2-errors.log
           $env:TEST_VIDEO = "$env:RUNNER_TEMP\örnek video.mp4"
           & "$env:INSTALLED\ffmpeg.exe" -v error -f lavfi -i testsrc=size=320x240:rate=25:duration=4 -f lavfi -i sine=duration=4 -c:v libx264 -pix_fmt yuv420p -c:a aac $env:TEST_VIDEO
-          $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=9222"
+          # WebView2 ignores its environment variable here because the runner is an administrator.
+          $policy = "HKLM:\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments"
+          New-Item $policy -Force | Out-Null
+          Set-ItemProperty $policy -Name "mwt-tools.exe" -Value "--remote-debugging-port=9222"
           $path = $env:PATH
           $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
           Start-Process "$env:INSTALLED\mwt-tools.exe"
