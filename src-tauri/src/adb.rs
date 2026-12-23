@@ -87,7 +87,14 @@ pub fn connect(address: &str) -> Result<(), String> {
 
 /// Forget a network connection. It is fine if there is none.
 pub fn disconnect(address: &str) {
-    let _ = run(&["disconnect", address]);
+    // adb drops it in the background and may still list it as offline.
+    for _ in 0..15 {
+        let _ = run(&["disconnect", address]);
+        if !devices().is_ok_and(|all| all.iter().any(|d| d.serial == address)) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
 }
 
 fn parse_devices(text: &str) -> Vec<Device> {
