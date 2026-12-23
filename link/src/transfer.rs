@@ -1,6 +1,7 @@
 //! Sending files to a paired device and fetching files from it.
 
 use std::collections::{BTreeSet, HashSet};
+use std::io::SeekFrom;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
@@ -9,13 +10,18 @@ use std::time::{Duration, Instant};
 use iroh::EndpointId;
 use iroh::endpoint::VarInt;
 use serde::{Deserialize, Serialize};
+use tokio::io::AsyncSeekExt;
 
-use crate::files::{self, From, Source};
+use crate::files::{self, From, Incoming, Source};
+use crate::pair::random_hex;
 use crate::proto::{self, Amount, Entry, Reply, Request};
-use crate::serve::{blocking, copy_out, save_stream};
-use crate::{ASK_ABOVE, Active, Conn, Event, Link, Route, unexpected};
+use crate::serve::{CODE_MOVING, End, blocking, copy_out, pour};
+use crate::{ANSWER_TIMEOUT, ASK_ABOVE, Active, Conn, Event, Link, Route, unexpected};
 
 pub const CANCELLED: &str = "İptal edildi.";
+const COSTS: &str = "Bağlantı mobil veriye geçti. Mobil veri harcamamak için kalan dosyalar aktarılmadı.";
+/// Give up a file after so many broken connections without any progress.
+const TRIES: usize = 3;
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
 #[serde(rename_all = "camelCase")]
@@ -97,14 +103,17 @@ struct Job {
     total_bytes: u64,
     done_files: usize,
     total_files: usize,
+    allow_mobile: bool,
+    /// The connection that may be used without asking about mobile data.
+    cleared: Option<Arc<Conn>>,
     _active: Active,
 }
 
 impl Job {
-    fn new(link: &Link, id: u64) -> Self {
+    fn new(link: &Link, id: u64, allow_mobile: bool) -> Self {
         let cancel = Arc::new(AtomicBool::new(false));
         link.0.jobs.lock().unwrap().insert(id, cancel.clone());
-        Job { link: link.clone(), id, cancel, last: None, done_bytes: 0, total_bytes: 0, done_files: 0, total_files: 0, _active: Active::new(&link.0) }
+        Job { link: link.clone(), id, cancel, last: None, done_bytes: 0, total_bytes: 0, done_files: 0, total_files: 0, allow_mobile, cleared: None, _active: Active::new(&link.0) }
     }
 
     fn check(&self) -> Result<(), String> {
@@ -147,6 +156,38 @@ impl Drop for Job {
     }
 }
 
+/// How an attempt at sending a file ended without an error.
+enum Sent {
+    Complete,
+    /// Go on through the cable.
+    Moved,
+    /// The other device knows nothing of this file, so start over.
+    Unknown,
+}
+
+/// A file being fetched, with size and time of the original.
+type Half = (Incoming, u64, i64);
+
+/// Decides whether to go on after a connection broke.
+struct Retry {
+    left: usize,
+    furthest: u64,
+}
+
+impl Retry {
+    fn new(job: &Job) -> Self {
+        Retry { left: TRIES, furthest: job.done_bytes }
+    }
+
+    fn again(&mut self, job: &Job) -> bool {
+        if job.done_bytes > self.furthest {
+            *self = Retry::new(job);
+        }
+        self.left = self.left.saturating_sub(1);
+        self.left > 0
+    }
+}
+
 async fn cancelled(flag: Arc<AtomicBool>) {
     while !flag.load(SeqCst) {
         tokio::time::sleep(Duration::from_millis(150)).await;
@@ -168,23 +209,41 @@ impl Link {
             other => return Err(unexpected(other)),
         };
         let limit = [own, peer].iter().filter(|a| a.metered).map(|a| a.ask_above.unwrap_or(ASK_ABOVE)).min();
-        Ok(limit.is_some_and(|l| bytes > l) && self.settle(conn).await != Route::Local)
+        Ok(limit.is_some_and(|l| bytes > l) && !matches!(self.settle(conn).await, Route::Cable | Route::Local))
     }
 
     /// Ask about mobile data and files with the same name, unless that has
     /// been answered already. `None` means go on.
-    async fn questions(&self, id: EndpointId, job: &Job, taken: &[String], options: Options) -> Result<Option<Outcome>, String> {
+    async fn questions(&self, id: EndpointId, job: &mut Job, taken: &[String], options: Options) -> Result<Option<Outcome>, String> {
         if options.on_conflict == OnConflict::Ask && !taken.is_empty() {
             return Ok(Some(Outcome::Conflicts { count: taken.len(), names: taken.iter().take(50).cloned().collect() }));
         }
         let conn = job.or_cancel(self.connect(id)).await?;
         self.settle(&conn).await;
-        if !options.allow_mobile {
-            if job.or_cancel(self.costs_mobile_data(&conn, job.total_bytes)).await? {
-                return Ok(Some(Outcome::MobileData { bytes: job.total_bytes }));
+        if !options.allow_mobile && job.or_cancel(self.costs_mobile_data(&conn, job.total_bytes)).await? {
+            return Ok(Some(Outcome::MobileData { bytes: job.total_bytes }));
+        }
+        job.cleared = Some(conn);
+        Ok(None)
+    }
+
+    /// The best connection right now. If it is not the one that the job began
+    /// with, such as after pulling out the cable, it must not silently use up
+    /// mobile data.
+    async fn connect_for(&self, id: EndpointId, job: &mut Job) -> Result<Arc<Conn>, String> {
+        let conn = job.or_cancel(self.connect(id)).await?;
+        if job.cleared.as_ref().is_some_and(|c| Arc::ptr_eq(c, &conn)) {
+            return Ok(conn);
+        }
+        if conn.cable.is_none() {
+            self.settle(&conn).await;
+            let left = job.total_bytes.saturating_sub(job.done_bytes);
+            if !job.allow_mobile && job.or_cancel(self.costs_mobile_data(&conn, left)).await? {
+                return Err(COSTS.into());
             }
         }
-        Ok(None)
+        job.cleared = Some(conn.clone());
+        Ok(conn)
     }
 
     /// Send files and folders into the folder `into` of a phone, or into the
@@ -198,7 +257,7 @@ impl Link {
         into: Option<String>,
         options: Options,
     ) -> Result<Outcome, String> {
-        let mut job = Job::new(self, job);
+        let mut job = Job::new(self, job, options.allow_mobile);
         job.total_bytes = sources.iter().filter_map(|s| s.size).sum();
         job.total_files = sources.iter().filter(|s| !matches!(s.from, From::Folder)).count();
         let taken = match &into {
@@ -211,7 +270,7 @@ impl Link {
             }
             _ => Vec::new(),
         };
-        if let Some(question) = self.questions(id, &job, &taken, options).await? {
+        if let Some(question) = self.questions(id, &mut job, &taken, options).await? {
             return Ok(question);
         }
         let mut choice = Choice::new(options.on_conflict, taken);
@@ -228,6 +287,10 @@ impl Link {
             match self.send_one(id, &mut job, source, &into, replace).await {
                 Ok(()) if folder => {}
                 Ok(()) => job.done_files += 1,
+                Err(e) if e == COSTS => {
+                    errors.push(e);
+                    break;
+                }
                 Err(e) => {
                     job.check()?;
                     errors.push(format!("{name}: {e}"));
@@ -242,33 +305,108 @@ impl Link {
     }
 
     async fn send_one(&self, id: EndpointId, job: &mut Job, source: Source, into: &Option<String>, replace: bool) -> Result<(), String> {
-        let file = match source.from {
+        let mut file = match source.from {
             From::Folder => None,
             From::Path(path) => Some(tokio::fs::File::open(path).await.map_err(|e| format!("Dosya okunamadı: {e}"))?),
             From::Open(file) => Some(tokio::fs::File::from_std(file)),
         };
-        let conn = job.or_cancel(self.connect(id)).await?;
-        let request =
-            Request::Put { name: source.name.clone(), dir: file.is_none(), size: source.size, mtime: source.mtime, into: into.clone(), replace };
-        let (_in_use, mut send, mut recv) = job.or_cancel(self.open(&conn, &request)).await?;
+        // What another app streams to us can be read only once.
+        let start = match &mut file {
+            Some(f) if f.metadata().await.is_ok_and(|m| m.is_file()) => f.stream_position().await.ok(),
+            _ => None,
+        };
+        let mut put = Request::Put {
+            name: source.name.clone(),
+            dir: file.is_none(),
+            size: source.size,
+            mtime: source.mtime,
+            into: into.clone(),
+            replace,
+            token: None,
+        };
+        let before = job.done_bytes;
+        let mut retry = Retry::new(job);
+        let mut resume = None;
+        loop {
+            let conn = self.connect_for(id, job).await?;
+            if resume.is_none() && let Some(start) = start {
+                // From the beginning, under a name that was never used.
+                let Request::Put { token, .. } = &mut put else { unreachable!() };
+                *token = Some(random_hex());
+                file.as_mut().unwrap().seek(SeekFrom::Start(start)).await.map_err(|e| format!("Dosya okunamadı: {e}"))?;
+                job.done_bytes = before;
+            }
+            let request = resume.as_ref().unwrap_or(&put);
+            let result = self.send_part(&conn, job, &source.name, request, file.as_mut(), start, before).await;
+            match result {
+                Ok(Sent::Complete) => return Ok(()),
+                Ok(Sent::Moved) => {}
+                Ok(Sent::Unknown) if retry.again(job) => {
+                    resume = None;
+                    continue;
+                }
+                Ok(Sent::Unknown) => return Err("Dosyanın kalanı gönderilemedi.".into()),
+                Err(e) => {
+                    job.check()?;
+                    if start.is_none() || conn.conn.close_reason().is_none() || !retry.again(job) {
+                        return Err(e);
+                    }
+                }
+            }
+            if let Request::Put { token: Some(token), .. } = &put {
+                resume = Some(Request::Resume { token: token.clone() });
+            }
+        }
+    }
+
+    /// One attempt. `start` is where the contents begin in `file`, unless they
+    /// can be read only once, and `before` what the job had done before it.
+    #[allow(clippy::too_many_arguments)]
+    async fn send_part(
+        &self,
+        conn: &Arc<Conn>,
+        job: &mut Job,
+        name: &str,
+        request: &Request,
+        file: Option<&mut tokio::fs::File>,
+        start: Option<u64>,
+        before: u64,
+    ) -> Result<Sent, String> {
+        let (_in_use, mut send, mut recv) = job.or_cancel(self.open(conn, request)).await?;
         let flag = job.cancel.clone();
         let work = async {
             if let Some(file) = file {
-                copy_out(file, &mut send, |n| job.advance(&source.name, n)).await?;
+                if matches!(request, Request::Resume { .. }) {
+                    let reply = tokio::time::timeout(ANSWER_TIMEOUT, proto::receive_reply(&mut recv)).await;
+                    match reply.map_err(|_| crate::UNREACHABLE)?? {
+                        Reply::At { bytes } => {
+                            let at = SeekFrom::Start(start.unwrap_or(0) + bytes);
+                            file.seek(at).await.map_err(|e| format!("Dosya okunamadı: {e}"))?;
+                            job.done_bytes = before + bytes;
+                        }
+                        Reply::Done => return Ok(Sent::Complete),
+                        Reply::Unknown => return Ok(Sent::Unknown),
+                        other => return Err(unexpected(other)),
+                    }
+                }
+                copy_out(file, &mut send, |n| job.advance(name, n)).await?;
             }
             let _ = send.finish();
             match proto::receive_reply(&mut recv).await? {
-                Reply::Done => Ok(()),
+                Reply::Done => Ok(Sent::Complete),
                 other => Err(unexpected(other)),
             }
         };
         let result = tokio::select! {
             r = work => r,
             _ = cancelled(flag) => Err(CANCELLED.to_string()),
+            _ = self.better_than(conn), if start.is_some() => Ok(Sent::Moved),
         };
-        if result.is_err() {
+        match result {
+            Ok(Sent::Moved) => drop(send.reset(VarInt::from_u32(CODE_MOVING))),
             // Tells the other side to throw the half file away.
-            let _ = send.reset(VarInt::from_u32(1));
+            Err(_) => drop(send.reset(VarInt::from_u32(1))),
+            _ => {}
         }
         result
     }
@@ -308,7 +446,7 @@ impl Link {
 
     /// Copy files and folders of the other device into the folder `dest`.
     pub async fn fetch(&self, id: EndpointId, job: u64, items: Vec<Entry>, dest: &Path, options: Options) -> Result<Outcome, String> {
-        let mut job = Job::new(self, job);
+        let mut job = Job::new(self, job, options.allow_mobile);
         if !dest.is_dir() {
             return Err("Hedef klasör artık yok.".into());
         }
@@ -341,7 +479,11 @@ impl Link {
             };
             let before = job.done_bytes;
             match self.fetch_one(id, job, &entry, files::below(dest, &rel), replace).await {
-                Ok(_) => job.done_files += 1,
+                Ok(()) => job.done_files += 1,
+                Err(e) if e == COSTS => {
+                    errors.push(e);
+                    break;
+                }
                 Err(e) => {
                     job.check()?;
                     if e == crate::LOCKED {
@@ -357,13 +499,63 @@ impl Link {
         Ok(Outcome::Done { copied: job.done_files, skipped: choice.skipped, errors })
     }
 
-    async fn fetch_one(&self, id: EndpointId, job: &mut Job, entry: &Entry, target: PathBuf, replace: bool) -> Result<PathBuf, String> {
-        let (reply, _in_use, mut recv) = job.or_cancel(self.ask(id, &Request::Read { path: entry.path.clone() })).await?;
-        let Reply::File { size, mtime } = reply else { return Err(unexpected(reply)) };
+    async fn fetch_one(&self, id: EndpointId, job: &mut Job, entry: &Entry, target: PathBuf, replace: bool) -> Result<(), String> {
+        let before = job.done_bytes;
+        let mut retry = Retry::new(job);
+        let mut half = None;
+        loop {
+            let conn = self.connect_for(id, job).await?;
+            match self.fetch_part(&conn, job, entry, &target, before, &mut half).await {
+                Ok(true) => {
+                    let (file, size, mtime) = half.expect("just completed");
+                    return blocking(move || file.finish(Some(size), mtime, replace)).await.map(drop);
+                }
+                Ok(false) if retry.again(job) => {}
+                Ok(false) => return Err("Dosya aktarılırken değişti.".into()),
+                Err(e) => {
+                    job.check()?;
+                    if conn.conn.close_reason().is_none() || !retry.again(job) {
+                        return Err(e);
+                    }
+                }
+            }
+        }
+    }
+
+    /// One attempt, which goes on where `half` ends. Is the file complete?
+    async fn fetch_part(
+        &self,
+        conn: &Arc<Conn>,
+        job: &mut Job,
+        entry: &Entry,
+        target: &Path,
+        before: u64,
+        half: &mut Option<Half>,
+    ) -> Result<bool, String> {
+        let from = half.as_ref().map_or(0, |h| h.0.written());
+        let (reply, _in_use, mut recv) = job.or_cancel(self.ask_on(conn, &Request::Read { path: entry.path.clone(), from })).await?;
+        let Reply::File { size, mtime, from: sent_from } = reply else { return Err(unexpected(reply)) };
+        let file = match half.take() {
+            Some((file, s, m)) if (s, m, from) == (size, mtime, sent_from) => file,
+            _ if sent_from == 0 => {
+                let target = target.to_path_buf();
+                blocking(move || Incoming::create(&target)).await?
+            }
+            // Changed in the meantime. Two halves of different files must not
+            // end up in one.
+            _ => return Ok(false),
+        };
+        job.done_bytes = before + file.written();
         let flag = job.cancel.clone();
-        tokio::select! {
-            r = save_stream(&mut recv, target, Some(size), mtime, replace, |n| job.advance(&entry.name, n)) => r,
-            _ = cancelled(flag) => Err(CANCELLED.to_string()),
+        let (file, end) = tokio::select! {
+            r = pour(&mut recv, file, |n| job.advance(&entry.name, n), self.better_than(conn)) => r?,
+            _ = cancelled(flag) => return Err(CANCELLED.to_string()),
+        };
+        *half = Some((file, size, mtime));
+        match end {
+            End::Complete => Ok(true),
+            End::Moved => Ok(false),
+            End::Lost(e) | End::Cancelled(e) => Err(e),
         }
     }
 
@@ -371,7 +563,7 @@ impl Link {
     /// not exist yet, they are copied there first, and nothing is deleted
     /// unless that copy is complete.
     pub async fn delete(&self, id: EndpointId, job: u64, items: Vec<Entry>, backup: Option<&Path>, allow_mobile: bool) -> Result<Outcome, String> {
-        let mut job = Job::new(self, job);
+        let mut job = Job::new(self, job, allow_mobile);
         let count = items.len();
         let paths = items.iter().map(|e| e.path.clone()).collect();
         let mut expect = None;
@@ -428,7 +620,7 @@ impl Link {
 
     /// A small file as bytes, for previews.
     pub async fn read(&self, id: EndpointId, path: &str, limit: u64) -> Result<Vec<u8>, String> {
-        let (reply, _in_use, mut recv) = self.ask(id, &Request::Read { path: path.into() }).await?;
+        let (reply, _in_use, mut recv) = self.ask(id, &Request::Read { path: path.into(), from: 0 }).await?;
         match reply {
             Reply::File { size, .. } if size > limit => Err("Önizleme için çok büyük.".into()),
             Reply::File { size, .. } => {

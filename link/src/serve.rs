@@ -1,13 +1,15 @@
 //! Answering requests of paired devices.
 
+use std::io::SeekFrom;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::time::{Duration, Instant};
 
 use iroh::EndpointId;
-use iroh::endpoint::{RecvStream, SendStream, VarInt};
-use tokio::io::AsyncReadExt;
+use iroh::endpoint::{ReadError, RecvStream, SendStream, VarInt};
+use tokio::io::{AsyncReadExt, AsyncSeekExt};
+use tokio::sync::{OwnedMutexGuard, watch};
 
 use crate::files::{self, Incoming};
 use crate::pair::{finger_challenge, finger_ok, random_hex};
@@ -17,11 +19,49 @@ use crate::{Active, Event, Link, Peer};
 /// A phone needs its fingerprint again after this long without a request.
 const UNLOCKED_FOR: Duration = Duration::from_secs(5 * 60);
 const NONCE_LIFETIME: Duration = Duration::from_secs(2 * 60);
+/// Half files wait this long for the rest.
+const KEEP_HALF: Duration = Duration::from_secs(2 * 60);
+
+/// A stream was given up because the rest comes another way.
+pub const CODE_MOVING: u32 = 2;
 
 #[derive(Default)]
 pub struct Lock {
     nonce: Option<(String, Instant)>,
     unlocked: Option<Instant>,
+}
+
+/// A file that is being received, whichever connection it comes through.
+pub struct Slot {
+    /// Counts the attempts. A new one ends the one before.
+    turn: watch::Sender<u64>,
+    state: Arc<tokio::sync::Mutex<Arriving>>,
+}
+
+#[derive(Default)]
+enum Arriving {
+    #[default]
+    Nothing,
+    Half(Incoming, Wanted),
+    Done,
+}
+
+/// What to do with a file once it is complete.
+struct Wanted {
+    name: String,
+    size: Option<u64>,
+    mtime: i64,
+    replace: bool,
+    /// The user is looking at a folder that they chose themselves.
+    chosen: bool,
+}
+
+/// One attempt at receiving a file that can be continued.
+struct Turn {
+    key: (EndpointId, String),
+    slot: Arc<Slot>,
+    number: u64,
+    state: OwnedMutexGuard<Arriving>,
 }
 
 pub async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T, String> + Send + 'static) -> Result<T, String> {
@@ -41,7 +81,7 @@ impl Link {
         };
         // The pairing may have ended while this connection was open.
         let Some(peer) = self.0.store.peer(id) else { return };
-        let _active = matches!(request, Request::Read { .. } | Request::Put { .. }).then(|| Active::new(&self.0));
+        let _active = matches!(request, Request::Read { .. } | Request::Put { .. } | Request::Resume { .. }).then(|| Active::new(&self.0));
         let unpair = matches!(request, Request::Unpair);
         let result = self.reply(&peer, request, &mut send, &mut recv).await;
         let done = match result {
@@ -111,9 +151,12 @@ impl Link {
                     }
                 }
             }
-            Request::Read { path } => {
+            Request::Read { path, from } => {
                 let path = self.resolve(path).await?;
-                self.send_file(&path, send).await?;
+                let result = self.send_file(&path, from, send).await;
+                // Copying a big file is not the same as doing nothing.
+                self.still_browsing(peer);
+                result?;
                 return Ok(None);
             }
             Request::Existing { into, names } => {
@@ -143,7 +186,7 @@ impl Link {
                 result?;
                 Reply::Done
             }
-            Request::Put { name, dir, size, mtime, into, replace } => {
+            Request::Put { name, dir, size, mtime, into, replace, token } => {
                 let chosen = into.is_some();
                 let base = match into {
                     Some(into) => self.resolve(into).await?,
@@ -155,18 +198,29 @@ impl Link {
                 }
                 if dir {
                     blocking(move || std::fs::create_dir_all(&target).map_err(|e| format!("Klasör oluşturulamadı: {e}"))).await?;
-                } else {
-                    let path = save_stream(recv, target, size, mtime, replace, |_| Ok(())).await?;
-                    let name = path.file_name().map_or(name, |n| n.to_string_lossy().into_owned());
-                    let path = path.to_string_lossy().into_owned();
-                    // The user is looking at a folder that they chose themselves.
-                    self.0.host.event(if chosen {
-                        Event::Touched { paths: vec![path] }
-                    } else {
-                        Event::Received { from: peer.name.clone(), name, path }
-                    });
+                    return Ok(Some(Reply::Done));
                 }
-                Reply::Done
+                let file = blocking(move || Incoming::create(&target)).await?;
+                let turn = token.map(|t| self.first_turn((peer.id, t)));
+                self.take_in(peer, recv, file, Wanted { name, size, mtime, replace, chosen }, turn).await?
+            }
+            Request::Resume { token } => {
+                let Some(mut turn) = self.next_turn((peer.id, token)).await else { return Ok(Some(Reply::Unknown)) };
+                match std::mem::take(&mut *turn.state) {
+                    Arriving::Nothing => Reply::Unknown,
+                    Arriving::Done => {
+                        // Only the answer got lost.
+                        *turn.state = Arriving::Done;
+                        Reply::Done
+                    }
+                    Arriving::Half(file, wanted) => {
+                        if let Err(e) = proto::send(send, &Reply::At { bytes: file.written() }).await {
+                            self.keep(turn, Arriving::Half(file, wanted));
+                            return Err(e);
+                        }
+                        self.take_in(peer, recv, file, wanted, Some(turn)).await?
+                    }
+                }
             }
             Request::Unpair => Reply::Done,
         }))
@@ -185,6 +239,84 @@ impl Link {
             *at = Instant::now();
         }
         ok
+    }
+
+    fn still_browsing(&self, peer: &Peer) {
+        if let Some(at) = self.0.locks.lock().unwrap().get_mut(&peer.id).and_then(|l| l.unlocked.as_mut()) {
+            *at = Instant::now();
+        }
+    }
+
+    // ------------------------------------------------- arriving files
+
+    fn first_turn(&self, key: (EndpointId, String)) -> Turn {
+        let slot = Arc::new(Slot { turn: watch::Sender::new(0), state: Default::default() });
+        let state = slot.state.clone().try_lock_owned().expect("nobody else knows it yet");
+        self.0.arriving.lock().unwrap().insert(key.clone(), slot.clone());
+        Turn { key, slot, number: 0, state }
+    }
+
+    /// Ends the attempt that is running, which may not have noticed yet that
+    /// its connection is gone.
+    async fn next_turn(&self, key: (EndpointId, String)) -> Option<Turn> {
+        let slot = self.0.arriving.lock().unwrap().get(&key).cloned()?;
+        let mut number = 0;
+        slot.turn.send_modify(|t| {
+            *t += 1;
+            number = *t;
+        });
+        let state = tokio::time::timeout(Duration::from_secs(10), slot.state.clone().lock_owned()).await.ok()?;
+        Some(Turn { key, slot, number, state })
+    }
+
+    /// Remember how far a file got, for a while.
+    fn keep(&self, mut turn: Turn, state: Arriving) {
+        *turn.state = state;
+        let Turn { key, slot, number, state } = turn;
+        drop(state);
+        let link = self.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(KEEP_HALF).await;
+            if *slot.turn.borrow() == number {
+                link.0.arriving.lock().unwrap().remove(&key);
+            }
+        });
+    }
+
+    async fn take_in(&self, peer: &Peer, recv: &mut RecvStream, file: Incoming, wanted: Wanted, turn: Option<Turn>) -> Result<Reply, String> {
+        let next = async {
+            match &turn {
+                Some(t) => drop(t.slot.turn.subscribe().wait_for(|n| *n != t.number).await),
+                None => std::future::pending().await,
+            }
+        };
+        let result = match pour(recv, file, |_| Ok(()), next).await {
+            Ok((file, End::Complete)) => {
+                let Wanted { size, mtime, replace, .. } = wanted;
+                blocking(move || file.finish(size, mtime, replace)).await
+            }
+            Ok((file, End::Moved | End::Lost(_))) if turn.is_some() => {
+                self.keep(turn.unwrap(), Arriving::Half(file, wanted));
+                return Err("Dosyanın kalanı bekleniyor.".into());
+            }
+            Ok((_, End::Lost(e) | End::Cancelled(e))) => Err(e),
+            Ok((_, End::Moved)) => unreachable!("only with a turn"),
+            Err(e) => Err(e),
+        };
+        match (&result, turn) {
+            (Ok(_), Some(turn)) => self.keep(turn, Arriving::Done),
+            (Err(_), Some(turn)) => drop(self.0.arriving.lock().unwrap().remove(&turn.key)),
+            _ => {}
+        }
+        let path = result?;
+        let name = path.file_name().map_or(wanted.name, |n| n.to_string_lossy().into_owned());
+        let path = path.to_string_lossy().into_owned();
+        self.0.host.event(if wanted.chosen {
+            Event::Touched { paths: vec![path] }
+        } else {
+            Event::Received { from: peer.name.clone(), name, path }
+        });
+        Ok(Reply::Done)
     }
 
     fn check_unlock(&self, peer: &Peer, signature: &str) -> Result<(), String> {
@@ -237,16 +369,19 @@ impl Link {
         self.0.host.event(Event::Touched { paths });
     }
 
-    async fn send_file(&self, path: &Path, send: &mut SendStream) -> Result<(), String> {
+    async fn send_file(&self, path: &Path, from: u64, send: &mut SendStream) -> Result<(), String> {
         let read_error = |e: std::io::Error| format!("Dosya okunamadı: {e}");
         // Check before opening: opening a pipe would hang.
         let meta = tokio::fs::metadata(path).await.map_err(read_error)?;
         if !meta.is_file() {
             return Err("Bu bir dosya değil.".into());
         }
-        let file = tokio::fs::File::open(path).await.map_err(read_error)?;
-        proto::send(send, &Reply::File { size: meta.len(), mtime: files::mtime_of(&meta) }).await?;
-        if copy_out(file, send, |_| Ok(())).await.is_err() {
+        let mut file = tokio::fs::File::open(path).await.map_err(read_error)?;
+        // A file that got shorter has changed, so it starts over.
+        let from = if from <= meta.len() { from } else { 0 };
+        file.seek(SeekFrom::Start(from)).await.map_err(read_error)?;
+        proto::send(send, &Reply::File { size: meta.len(), mtime: files::mtime_of(&meta), from }).await?;
+        if copy_out(&mut file, send, |_| Ok(())).await.is_err() {
             // The header is out already, so an error can only be a broken stream.
             let _ = send.reset(VarInt::from_u32(1));
         }
@@ -254,7 +389,7 @@ impl Link {
     }
 }
 
-pub async fn copy_out(mut file: tokio::fs::File, send: &mut SendStream, mut on: impl FnMut(u64) -> Result<(), String>) -> Result<(), String> {
+pub async fn copy_out(file: &mut tokio::fs::File, send: &mut SendStream, mut on: impl FnMut(u64) -> Result<(), String>) -> Result<(), String> {
     let mut buffer = vec![0; 256 * 1024];
     loop {
         let n = file.read(&mut buffer).await.map_err(|e| format!("Dosya okunamadı: {e}"))?;
@@ -266,25 +401,43 @@ pub async fn copy_out(mut file: tokio::fs::File, send: &mut SendStream, mut on: 
     }
 }
 
-/// Store the rest of a stream as `target`, or under a free name next to it.
-pub async fn save_stream(
+/// Why a stream of file contents ended.
+pub enum End {
+    Complete,
+    /// The rest comes another way.
+    Moved,
+    /// The connection broke.
+    Lost(String),
+    /// The other side gave up.
+    Cancelled(String),
+}
+
+/// Write what arrives into `file`, until the end or until `moved`. The caller
+/// decides what becomes of the file.
+pub async fn pour(
     recv: &mut RecvStream,
-    target: PathBuf,
-    size: Option<u64>,
-    mtime: i64,
-    replace: bool,
+    mut file: Incoming,
     mut on: impl FnMut(u64) -> Result<(), String>,
-) -> Result<PathBuf, String> {
-    let mut file = blocking(move || Incoming::create(&target)).await?;
-    // A reset stream is an error here, so a cancelled file is never kept.
+    moved: impl Future<Output = ()>,
+) -> Result<(Incoming, End), String> {
     let mut pending: Vec<u8> = Vec::with_capacity(1 << 20);
+    tokio::pin!(moved);
     loop {
-        let chunk = recv.read_chunk(256 * 1024).await.map_err(proto::wire)?;
-        if let Some(chunk) = &chunk {
-            pending.extend_from_slice(chunk);
-            on(chunk.len() as u64)?;
-        }
-        if chunk.is_none() || pending.len() >= 1 << 20 {
+        let end = tokio::select! {
+            chunk = recv.read_chunk(256 * 1024) => match chunk {
+                Ok(Some(chunk)) => {
+                    pending.extend_from_slice(&chunk);
+                    on(chunk.len() as u64)?;
+                    None
+                }
+                Ok(None) => Some(End::Complete),
+                Err(ReadError::Reset(code)) if code == VarInt::from_u32(CODE_MOVING) => Some(End::Moved),
+                Err(e @ ReadError::ConnectionLost(_)) => Some(End::Lost(proto::wire(e))),
+                Err(e) => Some(End::Cancelled(proto::wire(e))),
+            },
+            _ = &mut moved => Some(End::Moved),
+        };
+        if end.is_some() || pending.len() >= 1 << 20 {
             (file, pending) = blocking(move || {
                 file.write(&pending)?;
                 pending.clear();
@@ -292,8 +445,8 @@ pub async fn save_stream(
             })
             .await?;
         }
-        if chunk.is_none() {
-            return blocking(move || file.finish(size, mtime, replace)).await;
+        if let Some(end) = end {
+            return Ok((file, end));
         }
     }
 }

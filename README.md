@@ -175,6 +175,17 @@ Hazır paketler `src-tauri/target/release/bundle/` klasörüne yazılır (Linux'
 3. Telefonda **Bilgisayar eşle**'ye bas, kodu okut ve parmak izini göster.
 4. Telefondaki **Hep bağlı kalması için** listesindeki izinleri ver.
 
+Bağlantının o anki yolu bilgisayarda ve telefonda yazar:
+
+| Yazı | Anlamı |
+| --- | --- |
+| Bağlı · Kablo | USB kablosuyla |
+| Bağlı · Yerel Ağ | Aynı ağda ya da hotspot'ta, doğrudan |
+| Bağlı · İnternet | Farklı ağlardan, ara sunucusuz, doğrudan |
+| Bağlı · Sunucu | Ara sunucu üzerinden |
+
+Kabloyu takınca eşli cihazlar kendiliğinden kabloya geçer, çıkarınca ağa döner. Süren bir aktarım da kaldığı yerden devam eder. Bunun için telefonda [USB hata ayıklama](#kabloyla) açık olmalı ve bilgisayarda `adb` kurulu olmalı. Şifreleme ve parmak izi kabloda da geçerlidir. Kablo ve Yerel Ağ internet harcamaz.
+
 Telefon uygulamasının **Ayarlar** ekranından indirme klasörünü, mobil veri sınırını, temayı, bildirimi ve telefonun adını değiştirebilirsin.
 
 Bilgisayardan gönderilenler telefonda açık olan klasöre, telefondan gönderilenler bilgisayarda **İndirilenler › MWT Tools** klasörüne yazılır. Eşledikten sonra pencereyi kapatınca uygulama arka planda çalışır; tamamen kapatmak için simgesinden **Çık**'a bas.
@@ -191,7 +202,7 @@ Cihazlar farklı ağlardayken birbirini bir ara sunucuyla bulur. Kendi Ubuntu su
 
 nginx, certbot ve ufw kurulu olmalıdır; betik var olan sitelere dokunmaz. Bitince adresi ve erişim anahtarını **Cihazlarım › Ayarlar › Ara sunucu** bölümüne yaz. Telefon ayarı bilgisayardan, sonradan eşlediğin yeni bir bilgisayar da telefondan kendisi alır.
 
-Aynı ağda ya da hotspot'tayken dosyalar doğrudan gider, ara sunucudan geçmez ve internet harcamaz. O anki yol **Cihazlarım**'da ve telefonda yazar.
+Kabloyla, aynı ağda ya da hotspot'tayken dosyalar doğrudan gider, ara sunucudan geçmez ve internet harcamaz.
 
 Ara sunucu dosyaların içeriğini göremez. Bağlanan cihazların IP adreslerini, bağlantı zamanını ve aktarılan veri miktarını görebilir.
 

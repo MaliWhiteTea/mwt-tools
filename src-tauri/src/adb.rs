@@ -171,6 +171,11 @@ pub fn shell(serial: &str, script: &str) -> Result<Vec<u8>, String> {
     Ok(out.stdout)
 }
 
+/// Where the adb server listens.
+pub fn port() -> u16 {
+    std::env::var("ANDROID_ADB_SERVER_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(5037)
+}
+
 /// One connection to the phone's file sync service.
 /// After any error the connection is unusable; open a new one.
 pub struct Sync {
@@ -179,11 +184,7 @@ pub struct Sync {
 
 impl Sync {
     pub fn open(serial: &str) -> Result<Self, String> {
-        let port = std::env::var("ANDROID_ADB_SERVER_PORT")
-            .ok()
-            .and_then(|p| p.parse().ok())
-            .unwrap_or(5037u16);
-        let stream = TcpStream::connect(("127.0.0.1", port))
+        let stream = TcpStream::connect(("127.0.0.1", port()))
             .map_err(|e| format!("adb sunucusuna bağlanılamadı: {e}"))?;
         let mut sync = Sync { stream };
         sync.service(&format!("host:transport:{serial}"))?;

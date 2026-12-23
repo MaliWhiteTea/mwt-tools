@@ -377,3 +377,163 @@ async fn searches_in_subfolders() {
     assert!(phone.link.search(id, "/etc", "a", false).await.is_err());
     assert!(phone.link.search(id, &root, " ", false).await.is_err());
 }
+
+/// Stands in for adb: a byte stream between both devices, not faster than
+/// about 40 MB/s, that ends for both when the cable is pulled out.
+fn plug(pc: &Device, phone: &Device) -> tokio::task::JoinHandle<()> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let ((a, mut a2), (b, mut b2)) = (tokio::io::duplex(64 * 1024), tokio::io::duplex(64 * 1024));
+    let (pc, phone) = (pc.link.clone(), phone.link.clone());
+    tokio::spawn(async move { pc.plug_in(a).await });
+    tokio::spawn(async move { phone.accept_cable(b).await });
+    tokio::spawn(async move {
+        let (mut x, mut y) = (vec![0; 64 * 1024], vec![0; 64 * 1024]);
+        loop {
+            tokio::select! {
+                n = a2.read(&mut x) => match n { Ok(n) if n > 0 => b2.write_all(&x[..n]).await.unwrap(), _ => return },
+                n = b2.read(&mut y) => match n { Ok(n) if n > 0 => a2.write_all(&y[..n]).await.unwrap(), _ => return },
+            }
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+}
+
+async fn wait_for_route(from: &Device, to: &Device, route: Route) {
+    for _ in 0..100 {
+        if from.link.ping(to.link.id()).await == Ok(route) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("no {route:?}");
+}
+
+fn progress(host: &TestHost) -> u64 {
+    let events = host.events.lock().unwrap();
+    events.iter().rev().find_map(|e| if let Event::Progress { done_bytes, .. } = e { Some(*done_bytes) } else { None }).unwrap_or(0)
+}
+
+fn contents(len: usize) -> Vec<u8> {
+    // Every place looks different, so that a shifted or repeated piece shows.
+    (0..len as u64 / 8).flat_map(|i| i.wrapping_mul(0x9e37_79b9_7f4a_7c15).to_le_bytes()).collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_cable_goes_first_and_keeps_the_rules() {
+    let (pc, phone) = (Device::new(Kind::Pc).await, Device::new(Kind::Phone).await);
+    let finger = Finger::new();
+    pair(&pc, &phone, &finger).await.unwrap();
+    pc.file("gizli.txt", b"merhaba");
+    let root = slashed(&pc.host.root).unwrap();
+    assert_eq!(phone.link.ping(pc.link.id()).await, Ok(Route::Local));
+
+    let cable = plug(&pc, &phone);
+    wait_for_route(&pc, &phone, Route::Cable).await;
+    wait_for_route(&phone, &pc, Route::Cable).await;
+    assert!(pc.host.events.lock().unwrap().iter().any(|e| matches!(e, Event::Route)));
+    assert_eq!(phone.link.list(pc.link.id(), &root).await.unwrap_err(), LOCKED);
+    assert!(unlock(&pc, &phone, &Finger::new()).await.is_err());
+    unlock(&pc, &phone, &finger).await.unwrap();
+    assert_eq!(phone.link.list(pc.link.id(), &root).await.unwrap().len(), 1);
+
+    // No question about mobile data.
+    phone.host.metered.store(true, SeqCst);
+    let big = contents(60 << 20);
+    let (sources, errors) = expand(&[phone.file("a.bin", &big)]);
+    let r = phone.link.send(pc.link.id(), 1, sources, errors, None, KEEP).await.unwrap();
+    assert_eq!(r, Outcome::Done { copied: 1, skipped: 0, errors: vec![] });
+    assert!(std::fs::read(pc.inbox("a.bin")).unwrap() == big);
+
+    cable.abort();
+    wait_for_route(&pc, &phone, Route::Local).await;
+    wait_for_route(&phone, &pc, Route::Local).await;
+
+    // A stranger's cable leads nowhere.
+    let stranger = Device::new(Kind::Phone).await;
+    plug(&pc, &stranger);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(pc.link.ping(phone.link.id()).await, Ok(Route::Local));
+    assert!(stranger.link.peers().is_empty());
+
+    // Unpairing works through it too.
+    plug(&pc, &phone);
+    wait_for_route(&pc, &phone, Route::Cable).await;
+    pc.link.unpair(phone.link.id()).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(phone.link.peers().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_copy_survives_plugging_and_unplugging() {
+    let (pc, phone) = (Device::new(Kind::Pc).await, Device::new(Kind::Phone).await);
+    pair(&pc, &phone, &Finger::new()).await.unwrap();
+    // The answer to a question about the network would take a while.
+    let big = contents(300 << 20);
+    let path = phone.file("büyük.bin", &big);
+    let dest = tempfile::tempdir().unwrap();
+
+    for to_pc_inbox in [true, false] {
+        let mut cable = plug(&pc, &phone);
+        wait_for_route(&phone, &pc, Route::Cable).await;
+        let (a, b) = (phone.link.clone(), pc.link.clone());
+        let (pc_id, phone_id, path, dir) = (pc.link.id(), phone.link.id(), path.clone(), dest.path().to_path_buf());
+        let host = if to_pc_inbox { phone.host.clone() } else { pc.host.clone() };
+        host.events.lock().unwrap().clear();
+        let copy = tokio::spawn(async move {
+            if to_pc_inbox {
+                let (sources, errors) = expand(&[path]);
+                a.send(pc_id, 5, sources, errors, None, KEEP).await
+            } else {
+                let root = b.places(phone_id).await.unwrap()[0].path.clone();
+                let items = b.list(phone_id, &root).await.unwrap();
+                b.fetch(phone_id, 5, items, &dir, KEEP).await
+            }
+        });
+        let mut reached = vec![];
+        for _ in 0..2 {
+            let from = progress(&host);
+            while progress(&host) < from + (15 << 20) && !copy.is_finished() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            reached.push(progress(&host));
+            cable.abort();
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            cable = plug(&pc, &phone);
+        }
+        let r = copy.await.unwrap().unwrap();
+        assert_eq!(r, Outcome::Done { copied: 1, skipped: 0, errors: vec![] });
+        assert!(reached[0] < big.len() as u64, "{reached:?}");
+        let got = if to_pc_inbox { pc.inbox("büyük.bin") } else { dest.path().join("büyük.bin") };
+        assert!(std::fs::read(&got).unwrap() == big, "damaged");
+        assert_eq!(std::fs::read_dir(got.parent().unwrap()).unwrap().count(), 1, "no half files, no second copy");
+        cable.abort();
+        wait_for_route(&phone, &pc, Route::Local).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_changed_file_is_never_mixed() {
+    let (pc, phone) = (Device::new(Kind::Pc).await, Device::new(Kind::Phone).await);
+    pair(&pc, &phone, &Finger::new()).await.unwrap();
+    let (old, new) = (vec![1u8; 200 << 20], vec![2u8; 200 << 20]);
+    let path = phone.file("a.bin", &old);
+    let cable = plug(&pc, &phone);
+    wait_for_route(&pc, &phone, Route::Cable).await;
+    let root = slashed(&phone.host.root).unwrap();
+    let items = entries(&pc, &phone, &root).await;
+    let dest = tempfile::tempdir().unwrap();
+    let (link, id, dir) = (pc.link.clone(), phone.link.id(), dest.path().to_path_buf());
+    let copy = tokio::spawn(async move { link.fetch(id, 5, items, &dir, KEEP).await });
+    while progress(&pc.host) < 10 << 20 {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    // Replaced by another file, as apps do when they save.
+    std::fs::write(phone.host.root.join("b.bin"), &new).unwrap();
+    let file = std::fs::File::options().write(true).open(phone.host.root.join("b.bin")).unwrap();
+    file.set_modified(std::time::SystemTime::now() + Duration::from_secs(60)).unwrap();
+    std::fs::rename(phone.host.root.join("b.bin"), &path).unwrap();
+    assert!(!copy.is_finished(), "too fast for this test");
+    cable.abort();
+    copy.await.unwrap().unwrap();
+    assert!(std::fs::read(dest.path().join("a.bin")).unwrap() == new);
+}

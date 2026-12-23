@@ -15,7 +15,7 @@ use tauri::{AppHandle, Emitter, Manager, WebviewWindowBuilder};
 use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_notification::NotificationExt;
 
-use super::phone;
+use super::{cable, phone};
 
 /// Started at login with this argument, the app only shows its tray icon.
 pub const HIDDEN: &str = "--hidden";
@@ -142,7 +142,9 @@ async fn link(app: &AppHandle) -> Result<Link, String> {
         store: dir.join("peers.json"),
         port: PORT,
     };
-    Ok(link.insert(Link::start(config, Desktop(app.clone())).await?).clone())
+    let started = Link::start(config, Desktop(app.clone())).await?;
+    tauri::async_runtime::spawn(cable::watch(started.clone()));
+    Ok(link.insert(started).clone())
 }
 
 /// Someone without paired devices gets no background service at all.

@@ -3,8 +3,10 @@
 //!
 //! Devices are recognised by their public key and everything between them is
 //! end-to-end encrypted by iroh. They connect directly on the same network or
-//! across the internet, and through the user's own relay when that fails.
+//! across the internet, and through the user's own relay when that fails. A
+//! USB cable goes before all of these.
 
+mod cable;
 mod files;
 mod pair;
 mod proto;
@@ -73,6 +75,8 @@ pub enum Event {
     /// Paired devices or their details changed.
     Peers,
     Paired { name: String },
+    /// A cable was plugged in or pulled out.
+    Route,
     /// Number of requests being served; the device should stay awake above 0.
     Busy { active: usize },
     Received { from: String, name: String, path: String },
@@ -114,7 +118,15 @@ struct Inner {
     kind: Kind,
     settings: Mutex<Settings>,
     store: Store,
+    /// Connections through the network.
     conns: Mutex<HashMap<EndpointId, Arc<Conn>>>,
+    cable: tokio::sync::OnceCell<cable::Cable>,
+    /// Connections through a cable.
+    cables: Mutex<HashMap<EndpointId, Arc<Conn>>>,
+    /// Changes whenever a cable is plugged in.
+    plugged: tokio::sync::watch::Sender<()>,
+    /// Files that are arriving, by sender and token.
+    arriving: Mutex<HashMap<(EndpointId, String), Arc<serve::Slot>>>,
     /// Makes sure that a device is dialled only once at a time.
     dialling: Mutex<HashMap<EndpointId, Arc<tokio::sync::Mutex<()>>>>,
     invite: Mutex<Option<pair::Open>>,
@@ -129,6 +141,8 @@ struct Conn {
     used: Mutex<Instant>,
     /// It has had time to find a direct path.
     settled: AtomicBool,
+    /// The cable it runs through.
+    cable: Option<u64>,
 }
 
 /// Counts an open stream until dropped.
@@ -169,6 +183,8 @@ impl Drop for Active {
 #[derive(Serialize, Clone, Copy, PartialEq, Debug)]
 #[serde(rename_all = "camelCase")]
 pub enum Route {
+    /// Through a USB cable.
+    Cable,
     /// Directly on the same network; costs no internet data.
     Local,
     /// Directly across the internet.
@@ -236,18 +252,25 @@ impl Link {
             settings: Mutex::new(config.settings),
             store,
             conns: Default::default(),
+            cable: Default::default(),
+            cables: Default::default(),
+            plugged: Default::default(),
+            arriving: Default::default(),
             dialling: Default::default(),
             invite: Default::default(),
             locks: Default::default(),
             jobs: Default::default(),
             active: Default::default(),
         }));
-        tokio::spawn(link.clone().accept_loop());
+        tokio::spawn(link.clone().accept_loop(link.0.endpoint.clone()));
         tokio::spawn(link.clone().announce_loop());
         Ok(link)
     }
 
     pub async fn stop(&self) {
+        if let Some(cable) = self.0.cable.get() {
+            cable.endpoint.close().await;
+        }
         self.0.endpoint.close().await;
     }
 
@@ -344,8 +367,8 @@ impl Link {
         }
     }
 
-    async fn accept_loop(self) {
-        while let Some(incoming) = self.0.endpoint.accept().await {
+    async fn accept_loop(self, endpoint: Endpoint) {
+        while let Some(incoming) = endpoint.accept().await {
             let link = self.clone();
             tokio::spawn(async move {
                 let Ok(Ok(conn)) = tokio::time::timeout(DIAL_TIMEOUT, async { incoming.await }).await else { return };
@@ -363,15 +386,23 @@ impl Link {
 
     /// Start using a connection, in both directions.
     fn adopt(&self, conn: Connection, dialled: bool) -> Arc<Conn> {
-        let id = conn.remote_id();
-        let conn = Arc::new(Conn { conn, streams: AtomicUsize::new(0), used: Mutex::new(Instant::now()), settled: AtomicBool::new(false) });
-        self.0.conns.lock().unwrap().insert(id, conn.clone());
+        let (id, cable) = (conn.remote_id(), cable::wire_of(&conn));
+        let conn = Arc::new(Conn { conn, streams: AtomicUsize::new(0), used: Mutex::new(Instant::now()), settled: AtomicBool::new(false), cable });
+        self.conns_like(&conn).lock().unwrap().insert(id, conn.clone());
+        if cable.is_some() {
+            self.0.plugged.send_replace(());
+            self.0.host.event(Event::Route);
+        }
         let (link, task) = (self.clone(), conn.clone());
         tokio::spawn(async move {
             let reason = link.serve(&task, dialled).await;
             link.dropped(id, &task, &reason);
         });
         conn
+    }
+
+    fn conns_like(&self, conn: &Conn) -> &Mutex<HashMap<EndpointId, Arc<Conn>>> {
+        if conn.cable.is_some() { &self.0.cables } else { &self.0.conns }
     }
 
     async fn serve(&self, conn: &Arc<Conn>, dialled: bool) -> ConnectionError {
@@ -388,7 +419,7 @@ impl Link {
                     }
                     Err(reason) => return reason,
                 },
-                _ = tick.tick(), if dialled => {
+                _ = tick.tick(), if dialled && conn.cable.is_none() => {
                     let idle = conn.used.lock().unwrap().elapsed() > IDLE_CLOSE;
                     if idle && conn.streams.load(SeqCst) == 0 {
                         conn.conn.close(VarInt::from_u32(CODE_BYE), b"idle");
@@ -399,11 +430,15 @@ impl Link {
     }
 
     fn dropped(&self, id: EndpointId, conn: &Arc<Conn>, reason: &ConnectionError) {
-        let mut conns = self.0.conns.lock().unwrap();
-        if conns.get(&id).is_some_and(|c| Arc::ptr_eq(c, conn)) {
+        let mut conns = self.conns_like(conn).lock().unwrap();
+        let known = conns.get(&id).is_some_and(|c| Arc::ptr_eq(c, conn));
+        if known {
             conns.remove(&id);
         }
         drop(conns);
+        if known && conn.cable.is_some() {
+            self.0.host.event(Event::Route);
+        }
         // The device proved who it is, so it may also end the pairing.
         if is_unpaired(reason) {
             self.forget(id);
@@ -413,8 +448,10 @@ impl Link {
     fn forget(&self, id: EndpointId) {
         self.0.locks.lock().unwrap().remove(&id);
         let removed = self.0.store.remove(id).unwrap_or(false);
-        if let Some(c) = self.0.conns.lock().unwrap().remove(&id) {
-            c.conn.close(VarInt::from_u32(CODE_UNPAIRED), b"unpaired");
+        for conns in [&self.0.conns, &self.0.cables] {
+            if let Some(c) = conns.lock().unwrap().remove(&id) {
+                c.conn.close(VarInt::from_u32(CODE_UNPAIRED), b"unpaired");
+            }
         }
         if removed {
             self.0.host.event(Event::Peers);
@@ -422,14 +459,26 @@ impl Link {
     }
 
     fn current(&self, id: EndpointId) -> Option<Arc<Conn>> {
+        self.cabled(id).or_else(|| self.networked(id))
+    }
+
+    fn networked(&self, id: EndpointId) -> Option<Arc<Conn>> {
         self.0.conns.lock().unwrap().get(&id).filter(|c| c.conn.close_reason().is_none()).cloned()
     }
 
-    /// A connection that is known to work.
+    /// A connection that is known to work, through the cable if there is one.
     async fn connect(&self, id: EndpointId) -> Result<Arc<Conn>, String> {
+        tokio::select! {
+            biased;
+            conn = self.cable_for(id) => Ok(conn),
+            conn = self.connect_network(id) => conn,
+        }
+    }
+
+    async fn connect_network(&self, id: EndpointId) -> Result<Arc<Conn>, String> {
         let gate = self.0.dialling.lock().unwrap().entry(id).or_default().clone();
         let _gate = gate.lock().await;
-        if let Some(conn) = self.current(id) {
+        if let Some(conn) = self.networked(id) {
             let fresh = conn.streams.load(SeqCst) > 0 || conn.used.lock().unwrap().elapsed() < TRUST_FOR;
             if fresh || tokio::time::timeout(Duration::from_secs(4), self.greet(&conn)).await.is_ok_and(|r| r.is_ok()) {
                 return Ok(conn);
@@ -512,7 +561,13 @@ impl Link {
 
     async fn ask(&self, id: EndpointId, request: &Request) -> Result<(Reply, InUse, RecvStream), String> {
         let conn = self.connect(id).await?;
-        self.ask_on(&conn, request).await
+        let result = self.ask_on(&conn, request).await;
+        let harmless = matches!(request, Request::Places | Request::List { .. } | Request::Search { .. } | Request::Existing { .. } | Request::Read { .. });
+        if result.is_err() && harmless && conn.cable.is_some() && conn.conn.close_reason().is_some() {
+            // The cable was just pulled out.
+            return self.ask_on(&self.connect(id).await?, request).await;
+        }
+        result
     }
 
     /// Tell paired devices where we are whenever that changes, so that they
@@ -619,6 +674,9 @@ impl Link {
 
     /// How data reaches this device at the moment.
     fn route(&self, conn: &Conn) -> Route {
+        if conn.cable.is_some() {
+            return Route::Cable;
+        }
         let paths = conn.conn.paths();
         let Some(ip) = paths.iter().find(|p| p.is_selected()).and_then(|p| match p.remote_addr() {
             TransportAddr::Ip(a) => Some(a.ip()),

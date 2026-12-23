@@ -268,6 +268,10 @@ impl Incoming {
         self.file.as_mut().unwrap().write_all(bytes).map_err(write_error)
     }
 
+    pub fn written(&self) -> u64 {
+        self.written
+    }
+
     /// Returns where the file ended up.
     pub fn finish(mut self, size: Option<u64>, mtime: i64, replace: bool) -> Result<PathBuf, String> {
         if size.is_some_and(|s| s != self.written) {
