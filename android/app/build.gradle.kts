@@ -60,6 +60,8 @@ val buildRust by tasks.registering(Exec::class) {
     inputs.dir(rust.resolve("src"))
     inputs.dir(rootDir.resolve("../link/src"))
     inputs.files(rust.resolve("Cargo.toml"), rust.resolve("Cargo.lock"), rootDir.resolve("../link/Cargo.toml"))
+    // Only set by tests, see link/src/update.rs.
+    inputs.property("updateKey", System.getenv("MWT_UPDATE_KEY") ?: "")
     outputs.dir(out)
     workingDir = rust
     doFirst {

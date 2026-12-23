@@ -178,9 +178,13 @@ jobs:
           name: app-android
           path: android/app/build/outputs/apk/release/app-release-unsigned.apk
           if-no-files-found: error
-      - name: Open it on an emulator
-        timeout-minutes: 15
-        run: tests/android_start.sh android/app/build/outputs/apk/release/app-release-unsigned.apk
+      - name: Open it on an emulator and let it update itself
+        timeout-minutes: 30
+        run: |
+          cp android/app/build/outputs/apk/release/app-release-unsigned.apk app.apk
+          export MWT_UPDATE_KEY=$(python3 tests/update.py key test.pem)
+          (cd android && ./gradlew :app:assembleRelease)
+          tests/android.sh app.apk android/app/build/outputs/apk/release/app-release-unsigned.apk test.pem
 
   # Only exists when everything above passed. scripts/publish.py waits for it.
   release:
