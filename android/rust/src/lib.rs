@@ -10,7 +10,7 @@ use std::sync::{LazyLock, Mutex};
 use jni::objects::{GlobalRef, JClass, JIntArray, JLongArray, JObject, JObjectArray, JString, JValue};
 use jni::sys::{jboolean, jlong, jstring};
 use jni::{JNIEnv, JavaVM};
-use mwt_link::{Config, EndpointId, Entry, Event, From, Host, Kind, Link, OnConflict, Options, PORT, Place, Source, parse_invite};
+use mwt_link::{Config, EndpointId, Entry, Event, Host, Kind, Link, OnConflict, Options, PORT, Place, Settings, Source, parse_invite};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::runtime::Runtime;
@@ -76,10 +76,23 @@ impl Host for App {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Start {
-    name: String,
     key: Vec<u8>,
     store: PathBuf,
+    settings: Chosen,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Chosen {
+    name: String,
     inbox: PathBuf,
+    ask_above: u64,
+}
+
+impl From<Chosen> for Settings {
+    fn from(c: Chosen) -> Self {
+        Settings { name: c.name, inbox: c.inbox, ask_above: c.ask_above }
+    }
 }
 
 #[derive(Deserialize)]
@@ -87,12 +100,14 @@ struct Start {
 enum Call {
     Status,
     Network,
+    Settings { settings: Chosen },
     PairMessage { text: String },
     Pair { text: String, finger_key: Vec<u8>, signature: Vec<u8> },
     Unpair { id: EndpointId },
     Ping { id: EndpointId },
     Places { id: EndpointId },
     List { id: EndpointId, path: String },
+    Search { id: EndpointId, path: String, text: String, hidden: bool },
     Challenge { id: EndpointId },
     Unlock { id: EndpointId, signature: Vec<u8> },
     Lock,
@@ -113,6 +128,7 @@ async fn run(call: Call) -> Result<Value, String> {
             "relay": link.relay_state(),
         })),
         Call::Network => Ok(link.network_changed().await.into()),
+        Call::Settings { settings } => Ok(link.change_settings(settings.into()).into()),
         Call::PairMessage { text } => {
             let invite = parse_invite(&text)?;
             json(serde_json::to_value(mwt_link::finger_challenge("pair", invite.id, link.id(), &invite.secret)))
@@ -121,9 +137,10 @@ async fn run(call: Call) -> Result<Value, String> {
             Ok(link.pair(&parse_invite(&text)?, &finger_key, &signature).await?.into())
         }
         Call::Unpair { id } => Ok(link.unpair(id).await?.into()),
-        Call::Ping { id } => Ok(link.ping(id).await?.into()),
+        Call::Ping { id } => json(serde_json::to_value(link.ping(id).await?)),
         Call::Places { id } => json(serde_json::to_value(link.places(id).await?)),
         Call::List { id, path } => json(serde_json::to_value(link.list(id, &path).await?)),
+        Call::Search { id, path, text, hidden } => json(serde_json::to_value(link.search(id, &path, &text, hidden).await?)),
         Call::Challenge { id } => json(serde_json::to_value(link.unlock_challenge(id).await?)),
         Call::Unlock { id, signature } => Ok(link.unlock(id, &signature).await?.into()),
         Call::Lock => Ok(link.lock().await.into()),
@@ -171,11 +188,10 @@ pub extern "system" fn Java_com_maliwhitetea_mwttools_Native_start(
         });
         let host = App { vm, callbacks: env.new_global_ref(callbacks).map_err(|e| e.to_string())? };
         let config = Config {
-            name: config.name,
+            settings: config.settings.into(),
             kind: Kind::Phone,
             secret_key: config.key.try_into().map_err(|_| "Cihaz anahtarı bozuk.")?,
             store: config.store,
-            inbox: config.inbox,
             port: PORT,
         };
         *link = Some(RUNTIME.block_on(Link::start(config, host))?);
@@ -220,7 +236,7 @@ pub extern "system" fn Java_com_maliwhitetea_mwttools_Native_send(
                 name: text(&mut env, &name)?.replace('/', "_"),
                 mtime: file.metadata().ok().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as i64),
                 size: u64::try_from(lengths[i]).ok(),
-                from: From::Open(file),
+                from: mwt_link::From::Open(file),
             });
             env.delete_local_ref(name).map_err(error)?;
         }

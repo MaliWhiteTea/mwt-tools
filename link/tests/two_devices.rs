@@ -56,11 +56,10 @@ impl Device {
 
     async fn link(kind: Kind, secret_key: [u8; 32], dir: &tempfile::TempDir, host: &TestHost) -> Link {
         let config = Config {
-            name: format!("{kind:?}"),
+            settings: Settings { name: format!("{kind:?}"), inbox: dir.path().join("inbox"), ask_above: ASK_ABOVE },
             kind,
             secret_key,
             store: dir.path().join("peers.json"),
-            inbox: dir.path().join("inbox"),
             port: 0,
         };
         Link::start(config, host.clone()).await.unwrap()
@@ -223,7 +222,7 @@ async fn cancelling_leaves_no_half_file() {
 async fn unpairing_reaches_the_other_device() {
     let (pc, phone) = (Device::new(Kind::Pc).await, Device::new(Kind::Phone).await);
     pair(&pc, &phone, &Finger::new()).await.unwrap();
-    phone.link.ping(pc.link.id()).await.unwrap();
+    assert_eq!(phone.link.ping(pc.link.id()).await.unwrap(), Route::Local);
     pc.link.unpair(phone.link.id()).await.unwrap();
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert!(phone.link.peers().is_empty());
@@ -354,4 +353,27 @@ async fn a_new_computer_learns_the_relay_from_the_phone() {
     pair(&new, &phone, &finger).await.unwrap();
     assert_eq!(new.link.relay(), Some(relay.clone()));
     assert_eq!(phone.link.relay(), Some(relay));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn searches_in_subfolders() {
+    let (pc, phone) = (Device::new(Kind::Pc).await, Device::new(Kind::Phone).await);
+    let finger = Finger::new();
+    pair(&pc, &phone, &finger).await.unwrap();
+    pc.file("a/b/İSTANBUL gezisi.txt", b"x");
+    pc.file("ıstanbul.jpg", b"x");
+    pc.file(".gizli/istanbul.txt", b"x");
+    pc.file("ankara.txt", b"x");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&pc.host.root, pc.host.root.join("a/döngü")).unwrap();
+    let (id, root) = (pc.link.id(), slashed(&pc.host.root).unwrap());
+    assert_eq!(phone.link.search(id, &root, "istanbul", false).await.unwrap_err(), LOCKED);
+    unlock(&pc, &phone, &finger).await.unwrap();
+    let names = |f: Found| f.entries.into_iter().map(|e| e.name).collect::<Vec<_>>();
+    let found = phone.link.search(id, &root, " istanbul", false).await.unwrap();
+    assert!(found.complete);
+    assert_eq!(names(found), ["ıstanbul.jpg", "İSTANBUL gezisi.txt"]);
+    assert_eq!(names(phone.link.search(id, &root, "istanbul", true).await.unwrap()).len(), 3);
+    assert!(phone.link.search(id, "/etc", "a", false).await.is_err());
+    assert!(phone.link.search(id, &root, " ", false).await.is_err());
 }

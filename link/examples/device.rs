@@ -43,11 +43,10 @@ async fn main() -> Result<(), String> {
     let kind = if args[0] == "pc" { Kind::Pc } else { Kind::Phone };
     let dir = PathBuf::from(&args[1]).canonicalize().map_err(|e| e.to_string())?;
     let config = Config {
-        name: format!("deneme-{}", args[0]),
+        settings: Settings { name: format!("deneme-{}", args[0]), inbox: dir.join("inbox"), ask_above: ASK_ABOVE },
         kind,
         secret_key: new_secret_key(),
         store: dir.join("peers.json"),
-        inbox: dir.join("inbox"),
         port: PORT,
     };
     let link = Link::start(config, Screenless(dir.clone())).await?;

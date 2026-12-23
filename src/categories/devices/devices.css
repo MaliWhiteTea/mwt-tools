@@ -20,3 +20,4 @@
 .device-tabs button { padding: var(--space-1) var(--space-3); font-size: 14px; }
 .device-tabs [role="tab"] { background: transparent; color: var(--text-muted); }
 .device-tabs [aria-selected="true"] { background: var(--surface); color: var(--text); border-color: var(--accent); font-weight: 600; }
+.route { margin: 0; font-size: 13px; text-align: right; }

@@ -8,7 +8,6 @@ import android.os.Environment
 import android.os.PowerManager
 import android.os.storage.StorageManager
 import android.provider.OpenableColumns
-import android.provider.Settings
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -24,7 +23,7 @@ import java.io.File
 
 data class Computer(val id: String, val name: String)
 
-data class Entry(val name: String, val path: String, val isDir: Boolean, val size: Long, val hidden: Boolean, val json: JSONObject)
+data class Entry(val name: String, val path: String, val isDir: Boolean, val size: Long, val mtime: Long, val hidden: Boolean, val json: JSONObject)
 
 data class Place(val name: String, val path: String)
 
@@ -53,11 +52,11 @@ object Link : Native.Callbacks {
     val error = MutableStateFlow<String?>(null)
 
     private val connectivity get() = app.getSystemService(ConnectivityManager::class.java)
-    val inbox: File
-        get() = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "MWT Tools")
+    private val inbox get() = File(Settings.current.value.inbox)
 
     fun init(context: Context) {
         app = context.applicationContext
+        Settings.load(app)
         wake = app.getSystemService(PowerManager::class.java)
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "MWTTools:transfer")
             .apply { setReferenceCounted(false) }
@@ -73,12 +72,10 @@ object Link : Native.Callbacks {
 
     private suspend fun ensure() = starting.withLock {
         if (started) return@withLock
-        val name = Settings.Global.getString(app.contentResolver, Settings.Global.DEVICE_NAME) ?: android.os.Build.MODEL
         val config = JSONObject()
-            .put("name", name)
             .put("key", bytes(Keys.deviceSecret(app)))
             .put("store", File(app.filesDir, "peers.json").path)
-            .put("inbox", inbox.path)
+            .put("settings", Settings.current.value.json())
         parse(Native.start(app, config.toString(), this))
         started = true
         refresh()
@@ -124,7 +121,7 @@ object Link : Native.Callbacks {
             }
             "received" -> {
                 MediaScannerConnection.scanFile(app, arrayOf(e.getString("path")), null, null)
-                Notifications.received(app, e.getString("from"), e.getString("name"))
+                if (Settings.current.value.notify) Notifications.received(app, e.getString("from"), e.getString("name"))
             }
             // Deleted files disappear from the gallery this way too.
             "touched" -> e.getJSONArray("paths").let { p ->
@@ -155,9 +152,17 @@ object Link : Native.Callbacks {
 
     // -------------------------------------------------------- requests
 
+    fun settingsChanged() = scope.launch {
+        if (!started) return@launch
+        runCatching { request("settings", "settings" to Settings.current.value.json()) }
+        // Tells connected computers about a new name.
+        computers.value?.forEach { runCatching { request("ping", "id" to it.id) } }
+    }
+
     fun networkChanged() = scope.launch { if (started) runCatching { request("network") } }
 
-    suspend fun ping(id: String) { call("ping", "id" to id) }
+    /** "local", "internet" or "relay" */
+    suspend fun ping(id: String) = call("ping", "id" to id) as String
     suspend fun unpair(id: String) { call("unpair", "id" to id) }
     suspend fun pairMessage(text: String) = (call("pairMessage", "text" to text) as JSONArray).toBytes()
     suspend fun pair(text: String, key: ByteArray, signature: ByteArray) {
@@ -167,9 +172,17 @@ object Link : Native.Callbacks {
     suspend fun unlock(id: String, signature: ByteArray) { call("unlock", "id" to id, "signature" to bytes(signature)) }
     suspend fun remotePlaces(id: String) =
         (call("places", "id" to id) as JSONArray).map { Place(it.getString("name"), it.getString("path")) }
-    suspend fun list(id: String, path: String) = (call("list", "id" to id, "path" to path) as JSONArray).map {
-        Entry(it.getString("name"), it.getString("path"), it.getBoolean("isDir"), it.getLong("size"), it.getBoolean("hidden"), it)
+    suspend fun list(id: String, path: String) = (call("list", "id" to id, "path" to path) as JSONArray).map(::entry)
+
+    /** Also says whether everything was searched. */
+    suspend fun search(id: String, path: String, text: String, hidden: Boolean): Pair<List<Entry>, Boolean> {
+        val r = call("search", "id" to id, "path" to path, "text" to text, "hidden" to hidden) as JSONObject
+        return r.getJSONArray("entries").map(::entry) to r.getBoolean("complete")
     }
+
+    private fun entry(it: JSONObject) = Entry(
+        it.getString("name"), it.getString("path"), it.getBoolean("isDir"), it.getLong("size"), it.getLong("mtime"), it.getBoolean("hidden"), it,
+    )
 
     /** The file browser was closed: ask for the fingerprint next time. */
     fun lock() = scope.launch {

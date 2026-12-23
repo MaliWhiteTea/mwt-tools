@@ -54,8 +54,19 @@ pub struct About {
     pub addrs: Vec<std::net::SocketAddr>,
     /// The device is on mobile data right now.
     pub metered: bool,
+    /// Its limit for asking about mobile data.
+    #[serde(default)]
+    pub ask_above: Option<u64>,
     /// Lets a newly paired device use the same relay.
     pub relay: Option<Relay>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct Found {
+    pub entries: Vec<Entry>,
+    /// False if the search stopped early, because it found too much or took
+    /// too long.
+    pub complete: bool,
 }
 
 /// Everything below some paths, counted.
@@ -75,6 +86,8 @@ pub enum Request {
     Lock,
     Places,
     List { path: String },
+    /// Files and folders below `path` with `text` in their name.
+    Search { path: String, text: String, hidden: bool },
     Read { path: String },
     /// The file follows. `name` may contain folders ("Tatil/1.jpg"). Only a
     /// computer may choose the folder `into`; otherwise it is the inbox.
@@ -99,6 +112,7 @@ pub enum Reply {
     Places { places: Vec<Place> },
     List { entries: Vec<Entry> },
     Names { names: Vec<String> },
+    Found { found: Found },
     /// The file follows.
     File { size: u64, mtime: i64 },
     /// A fingerprint is needed first.

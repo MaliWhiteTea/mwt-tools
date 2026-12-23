@@ -5,13 +5,15 @@ import android.annotation.SuppressLint
 import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.os.PowerManager
-import android.provider.Settings
+import android.provider.Settings as System
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -40,6 +42,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -56,6 +59,7 @@ class MainActivity : ComponentActivity() {
     private var onScreen by mutableStateOf(false)
     private var message by mutableStateOf<String?>(null)
     private var browsing by mutableStateOf<Computer?>(null)
+    private var inSettings by mutableStateOf(false)
     private var working by mutableStateOf(false)
     private var sendTo: String? = null
 
@@ -67,12 +71,17 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
         // File names of the computer do not belong in the app switcher.
         if (Build.VERSION.SDK_INT >= 33) setRecentsScreenshotEnabled(false)
         Link.start()
         setContent {
             AppTheme {
+                val dark = isDark()
+                // The clock and battery stay readable on the chosen colors.
+                LaunchedEffect(dark) {
+                    val bars = if (dark) SystemBarStyle.dark(Color.TRANSPARENT) else SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
+                    enableEdgeToEdge(bars, bars)
+                }
                 Surface(Modifier.fillMaxSize()) {
                     val computers by Link.computers.collectAsState()
                     LaunchedEffect(computers) { computers?.let { LinkService.update(this@MainActivity, it.isNotEmpty()) } }
@@ -80,6 +89,9 @@ class MainActivity : ComponentActivity() {
                     if (computer != null && computers?.any { it.id == computer.id } == true) {
                         BackHandler { stopBrowsing() }
                         Browser(computer, ::stopBrowsing)
+                    } else if (inSettings) {
+                        BackHandler { inSettings = false }
+                        SettingsScreen(computers.orEmpty(), { act { Link.unpair(it.id) } }) { inSettings = false }
                     } else {
                         Home(computers)
                     }
@@ -161,7 +173,10 @@ class MainActivity : ComponentActivity() {
     ) {
         val transfer by Link.transfer.collectAsState()
         val error by Link.error.collectAsState()
-        Text("MWT Tools", Modifier.padding(vertical = 8.dp), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("MWT Tools", Modifier.weight(1f).padding(vertical = 8.dp), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+            TextButton(onClick = { inSettings = true }) { Text("Ayarlar") }
+        }
         TransferCard(transfer) { Link.transfer.value = null }
         error?.let { Panel { Text(it, color = MaterialTheme.colorScheme.error) } }
         if (computers == null) return@Column
@@ -183,30 +198,27 @@ class MainActivity : ComponentActivity() {
 
     @Composable
     private fun ComputerCard(computer: Computer) = Panel {
-        // null: still looking
-        var online by remember { mutableStateOf<Boolean?>(null) }
-        var removing by remember { mutableStateOf(false) }
+        var looked by remember { mutableStateOf(false) }
+        var route by remember { mutableStateOf<String?>(null) }
         LaunchedEffect(computer.id, onScreen) {
             while (onScreen) {
-                online = runCatching { Link.ping(computer.id) }.isSuccess
-                delay(if (online == true) 20_000 else 5_000)
+                route = runCatching { Link.ping(computer.id) }.getOrNull()
+                looked = true
+                delay(if (route != null) 20_000 else 5_000)
             }
         }
         Text(computer.name, style = MaterialTheme.typography.titleLarge)
         Text(
-            when (online) { null -> "Aranıyor…"; true -> "Bağlı"; false -> "Şu an ulaşılamıyor" },
-            color = if (online == true) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+            when (route) {
+                "local" -> "Bağlı · Doğrudan, aynı ağda"
+                "internet" -> "Bağlı · Doğrudan, internet üzerinden"
+                "relay" -> "Bağlı · Sunucu üzerinden"
+                else -> if (looked) "Şu an ulaşılamıyor" else "Aranıyor…"
+            },
+            color = if (route != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Button(onClick = { sendTo = computer.id; pick.launch(arrayOf("*/*")) }, Modifier.fillMaxWidth()) { Text("Dosya gönder") }
         OutlinedButton(onClick = { browse(computer) }, Modifier.fillMaxWidth(), enabled = !working) { Text("Bilgisayarın dosyalarını aç") }
-        TextButton(onClick = { removing = true }) { Text("Eşlemeyi kaldır", color = MaterialTheme.colorScheme.error) }
-        if (removing) AlertDialog(
-            onDismissRequest = { removing = false },
-            title = { Text("Eşleme kaldırılsın mı?") },
-            text = { Text("${computer.name} bu telefona, bu telefon da ona erişemez. Dosyaların silinmez.") },
-            confirmButton = { TextButton(onClick = { removing = false; act { Link.unpair(computer.id) } }) { Text("Kaldır") } },
-            dismissButton = { TextButton(onClick = { removing = false }) { Text("Vazgeç") } },
-        )
     }
 
     /** What still keeps the phone from being reachable all the time. */
@@ -219,12 +231,12 @@ class MainActivity : ComponentActivity() {
             buildList {
                 if (!getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName)) add(
                     Step("Arka planda çalışma", "Ekran kapalıyken de bağlı kalmak için gerekir.") {
-                        open(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, "package:$packageName".toUri()))
+                        open(Intent(System.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, "package:$packageName".toUri()))
                     }
                 )
                 if (!Environment.isExternalStorageManager()) add(
                     Step("Tüm dosyalara erişim", "Bilgisayarından bu telefondaki dosyalara bakabilmek için gerekir. Dosya göndermek için gerekmez.") {
-                        open(Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, "package:$packageName".toUri()))
+                        open(Intent(System.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, "package:$packageName".toUri()))
                     }
                 )
                 if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) add(
@@ -260,7 +272,7 @@ class MainActivity : ComponentActivity() {
 
     private fun open(intent: Intent) {
         runCatching { startActivity(intent) }.onFailure {
-            startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
+            startActivity(Intent(System.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
         }
     }
 }

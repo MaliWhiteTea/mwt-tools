@@ -28,7 +28,7 @@ pub use files::{From, Source, expand, slashed};
 pub use iroh::dns::install_android_jni_context;
 pub use iroh::EndpointId;
 pub use pair::{Invite, finger_challenge, parse_invite};
-pub use proto::{Entry, Kind, Place, Relay};
+pub use proto::{Entry, Found, Kind, Place, Relay};
 pub use store::{Peer, write_private};
 pub use transfer::{OnConflict, Options, Outcome};
 
@@ -37,7 +37,8 @@ use store::Store;
 
 /// The port tried first, so that devices can find each other without a relay.
 pub const PORT: u16 = 47821;
-/// Bigger transfers over mobile data need a yes from the user.
+/// Bigger transfers over mobile data need a yes from the user, unless the
+/// device on mobile data has another limit.
 pub const ASK_ABOVE: u64 = 50 * 1024 * 1024;
 
 const DIAL_TIMEOUT: Duration = Duration::from_secs(15);
@@ -81,14 +82,22 @@ pub enum Event {
     Progress { job: u64, file: String, done_bytes: u64, total_bytes: u64, done_files: usize, total_files: usize },
 }
 
-pub struct Config {
+/// What the user may change while the app runs.
+#[derive(Clone, Debug)]
+pub struct Settings {
     pub name: String,
+    /// Received files go here.
+    pub inbox: PathBuf,
+    /// Ask before using more mobile data than this.
+    pub ask_above: u64,
+}
+
+pub struct Config {
+    pub settings: Settings,
     pub kind: Kind,
     pub secret_key: [u8; 32],
     /// Paired devices are remembered in this file.
     pub store: PathBuf,
-    /// Received files go here.
-    pub inbox: PathBuf,
     pub port: u16,
 }
 
@@ -102,9 +111,8 @@ pub struct Link(Arc<Inner>);
 struct Inner {
     endpoint: Endpoint,
     host: Box<dyn Host>,
-    name: String,
     kind: Kind,
-    inbox: PathBuf,
+    settings: Mutex<Settings>,
     store: Store,
     conns: Mutex<HashMap<EndpointId, Arc<Conn>>>,
     /// Makes sure that a device is dialled only once at a time.
@@ -119,6 +127,8 @@ struct Conn {
     conn: Connection,
     streams: AtomicUsize,
     used: Mutex<Instant>,
+    /// It has had time to find a direct path.
+    settled: AtomicBool,
 }
 
 /// Counts an open stream until dropped.
@@ -154,6 +164,17 @@ impl Drop for Active {
         let active = self.0.active.fetch_sub(1, SeqCst) - 1;
         self.0.host.event(Event::Busy { active });
     }
+}
+
+#[derive(Serialize, Clone, Copy, PartialEq, Debug)]
+#[serde(rename_all = "camelCase")]
+pub enum Route {
+    /// Directly on the same network; costs no internet data.
+    Local,
+    /// Directly across the internet.
+    Internet,
+    /// Through the relay.
+    Relay,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -211,9 +232,8 @@ impl Link {
         let link = Link(Arc::new(Inner {
             endpoint,
             host: Box::new(host),
-            name: config.name,
             kind: config.kind,
-            inbox: config.inbox,
+            settings: Mutex::new(config.settings),
             store,
             conns: Default::default(),
             dialling: Default::default(),
@@ -233,6 +253,15 @@ impl Link {
 
     pub fn id(&self) -> EndpointId {
         self.0.endpoint.id()
+    }
+
+    pub fn settings(&self) -> Settings {
+        self.0.settings.lock().unwrap().clone()
+    }
+
+    /// Paired devices see a new name the next time they connect.
+    pub fn change_settings(&self, settings: Settings) {
+        *self.0.settings.lock().unwrap() = settings;
     }
 
     pub fn peers(&self) -> Vec<Peer> {
@@ -280,8 +309,10 @@ impl Link {
 
     fn about(&self) -> About {
         let inner = &self.0;
+        let settings = self.settings();
         About {
-            name: inner.name.clone(),
+            name: settings.name,
+            ask_above: Some(settings.ask_above),
             kind: inner.kind,
             addrs: self.own_addrs(),
             metered: inner.host.metered(),
@@ -333,7 +364,7 @@ impl Link {
     /// Start using a connection, in both directions.
     fn adopt(&self, conn: Connection, dialled: bool) -> Arc<Conn> {
         let id = conn.remote_id();
-        let conn = Arc::new(Conn { conn, streams: AtomicUsize::new(0), used: Mutex::new(Instant::now()) });
+        let conn = Arc::new(Conn { conn, streams: AtomicUsize::new(0), used: Mutex::new(Instant::now()), settled: AtomicBool::new(false) });
         self.0.conns.lock().unwrap().insert(id, conn.clone());
         let (link, task) = (self.clone(), conn.clone());
         tokio::spawn(async move {
@@ -510,9 +541,10 @@ impl Link {
 
     // -------------------------------------------------- simple requests
 
-    /// Is the device reachable right now?
-    pub async fn ping(&self, id: EndpointId) -> Result<(), String> {
-        self.connect(id).await.map(drop)
+    /// Is the device reachable right now, and how?
+    pub async fn ping(&self, id: EndpointId) -> Result<Route, String> {
+        let conn = self.connect(id).await?;
+        Ok(self.settle(&conn).await)
     }
 
     /// Remove a pairing here and, when the device can be reached, there too.
@@ -536,6 +568,14 @@ impl Link {
     pub async fn list(&self, id: EndpointId, path: &str) -> Result<Vec<Entry>, String> {
         match self.ask(id, &Request::List { path: path.into() }).await?.0 {
             Reply::List { entries } => Ok(entries),
+            other => Err(unexpected(other)),
+        }
+    }
+
+    /// Search by name in a folder and everything below it.
+    pub async fn search(&self, id: EndpointId, path: &str, text: &str, hidden: bool) -> Result<Found, String> {
+        match self.ask(id, &Request::Search { path: path.into(), text: text.into(), hidden }).await?.0 {
+            Reply::Found { found } => Ok(found),
             other => Err(unexpected(other)),
         }
     }
@@ -577,24 +617,37 @@ impl Link {
         }
     }
 
-    /// Do we reach this device without spending internet data?
-    async fn is_local(&self, conn: &Conn) -> bool {
-        let own: Vec<IpAddr> = self.own_addrs().iter().map(|a| a.ip()).collect();
-        let near = |ip: IpAddr| {
-            private(ip)
-                || matches!(ip, IpAddr::V6(ip) if own.iter().any(|o| matches!(o, IpAddr::V6(o) if o.segments()[..4] == ip.segments()[..4])))
+    /// How data reaches this device at the moment.
+    fn route(&self, conn: &Conn) -> Route {
+        let paths = conn.conn.paths();
+        let Some(ip) = paths.iter().find(|p| p.is_selected()).and_then(|p| match p.remote_addr() {
+            TransportAddr::Ip(a) => Some(a.ip()),
+            _ => None,
+        }) else {
+            return Route::Relay;
         };
-        // A connection starts through the relay and moves to a direct path.
-        for _ in 0..15 {
-            let local = conn.conn.paths().iter().any(|p| {
-                p.is_selected() && matches!(p.remote_addr(), TransportAddr::Ip(a) if near(a.ip()))
-            });
-            if local {
-                return true;
+        // Hotspots often give out public IPv6 addresses, all with one prefix.
+        let shared = |ip: Ipv6Addr| {
+            self.own_addrs().iter().any(|own| matches!(own.ip(), IpAddr::V6(own) if own.segments()[..4] == ip.segments()[..4]))
+        };
+        let local = private(ip) || matches!(ip, IpAddr::V6(ip) if shared(ip));
+        if local { Route::Local } else { Route::Internet }
+    }
+
+    /// A connection starts through the relay and moves to a direct path a
+    /// moment later. Wait for that before sending files, so that they do not
+    /// use up internet data when the devices are next to each other.
+    async fn settle(&self, conn: &Conn) -> Route {
+        let tries = if conn.settled.swap(true, SeqCst) { 1 } else { 25 };
+        for i in 0..tries {
+            if self.route(conn) != Route::Relay {
+                break;
             }
-            tokio::time::sleep(Duration::from_millis(200)).await;
+            if i + 1 < tries {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
         }
-        false
+        self.route(conn)
     }
 }
 

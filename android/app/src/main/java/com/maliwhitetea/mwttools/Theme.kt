@@ -5,6 +5,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.graphics.Color
 
 /** The same colors as the desktop app (src/theme/theme.css). */
@@ -26,5 +27,12 @@ private val light = lightColorScheme(
 )
 
 @Composable
+fun isDark(): Boolean = when (Settings.current.collectAsState().value.theme) {
+    Theme.SYSTEM -> isSystemInDarkTheme()
+    Theme.LIGHT -> false
+    Theme.DARK -> true
+}
+
+@Composable
 fun AppTheme(content: @Composable () -> Unit) =
-    MaterialTheme(colorScheme = if (isSystemInDarkTheme()) dark else light, content = content)
+    MaterialTheme(colorScheme = if (isDark()) dark else light, content = content)
