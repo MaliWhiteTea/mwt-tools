@@ -1493,6 +1493,9 @@ version = "0.1.0"
 dependencies = [
  "data-encoding",
  "iroh",
+ "iroh-base",
+ "n0-watcher",
+ "noq-udp",
  "reqwest",
  "ring",
  "rustls",

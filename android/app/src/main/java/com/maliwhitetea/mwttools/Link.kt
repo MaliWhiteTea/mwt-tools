@@ -12,6 +12,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -53,6 +54,8 @@ object Link : Native.Callbacks {
     val computers = MutableStateFlow<List<Computer>?>(null)
     val transfer = MutableStateFlow<Transfer?>(null)
     val error = MutableStateFlow<String?>(null)
+    /** Counts how often a cable was plugged in or pulled out. */
+    val cableChanges = MutableStateFlow(0)
 
     private val connectivity get() = app.getSystemService(ConnectivityManager::class.java)
     private val inbox get() = File(Settings.current.value.inbox)
@@ -118,6 +121,7 @@ object Link : Native.Callbacks {
         val e = JSONObject(json)
         when (e.getString("type")) {
             "peers" -> scope.launch { runCatching { refresh() } }
+            "route" -> cableChanges.update { it + 1 }
             // Without this, the processor falls asleep during a transfer.
             "busy" -> synchronized(wake) {
                 active = e.getInt("active")
@@ -172,7 +176,7 @@ object Link : Native.Callbacks {
 
     fun networkChanged() = scope.launch { if (started) runCatching { request("network") } }
 
-    /** "local", "internet" or "relay" */
+    /** "cable", "local", "internet" or "relay" */
     suspend fun ping(id: String) = call("ping", "id" to id) as String
     suspend fun unpair(id: String) { call("unpair", "id" to id) }
     suspend fun pairMessage(text: String) = (call("pairMessage", "text" to text) as JSONArray).toBytes()

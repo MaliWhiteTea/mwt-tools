@@ -18,12 +18,15 @@ sign() { "$(ls -d "$sdk"/build-tools/* | sort -V | tail -1)/apksigner" sign --ks
 sign "$apk" "$work/app.apk"
 sign "$test_apk" "$work/test.apk"
 
+# Otherwise the two tools below look for the device in different folders.
+export ANDROID_AVD_HOME="$work/avd"
+mkdir "$ANDROID_AVD_HOME"
 sudo chmod 666 /dev/kvm
 (yes || true) | sdkmanager --install "$image" emulator platform-tools >/dev/null
 echo no | avdmanager create avd --name test --package "$image" --device pixel_6 >/dev/null
 emulator -avd test -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect >"$work/emulator.log" 2>&1 &
 trap 'adb emu kill >/dev/null 2>&1 || true' EXIT
-timeout 300 adb wait-for-device shell 'until [ "$(getprop sys.boot_completed)" = 1 ]; do sleep 2; done'
+timeout 300 adb wait-for-device shell 'until [ "$(getprop sys.boot_completed)" = 1 ]; do sleep 2; done' || { cat "$work/emulator.log"; exit 1; }
 
 first_screen() {
   adb logcat -c

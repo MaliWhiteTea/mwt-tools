@@ -106,11 +106,29 @@ pub enum Request {
     List { path: String },
     /// Files and folders below `path` with `text` in their name.
     Search { path: String, text: String, hidden: bool },
-    Read { path: String },
+    /// Skips the first `from` bytes, to go on with a copy that broke off.
+    Read {
+        path: String,
+        #[serde(default)]
+        from: u64,
+    },
     /// The file follows. `name` may contain folders ("Tatil/1.jpg"). Only a
     /// computer may choose the folder `into`; otherwise it is the inbox.
     /// Without `replace`, an existing file stays and the new one is renamed.
-    Put { name: String, dir: bool, size: Option<u64>, mtime: i64, into: Option<String>, replace: bool },
+    Put {
+        name: String,
+        dir: bool,
+        size: Option<u64>,
+        mtime: i64,
+        into: Option<String>,
+        replace: bool,
+        /// With this, the file can be continued if the connection breaks.
+        #[serde(default)]
+        token: Option<String>,
+    },
+    /// Go on with a file that was started with `Put`. The answer is `At`, and
+    /// then the rest of the file follows.
+    Resume { token: String },
     /// Which of these names are already taken by files?
     Existing { into: String, names: Vec<String> },
     MakeDir { parent: String, name: String },
@@ -132,7 +150,17 @@ pub enum Reply {
     Names { names: Vec<String> },
     Found { found: Found },
     /// The file follows.
-    File { size: u64, mtime: i64 },
+    File {
+        size: u64,
+        mtime: i64,
+        /// Older versions always send the whole file.
+        #[serde(default)]
+        from: u64,
+    },
+    /// So much of the file has arrived.
+    At { bytes: u64 },
+    /// Nothing of this file is here.
+    Unknown,
     /// A fingerprint is needed first.
     Locked,
     Error { message: String },

@@ -43,9 +43,10 @@ let lastChosen = "";
 type Reach = { id: string; state: "searching" } | { id: string; state: "away"; error: string } | { id: string; state: "here"; places: Place[] };
 
 const ROUTES: Record<Route, string> = {
-  local: "Doğrudan, aynı ağda",
-  internet: "Doğrudan, internet üzerinden",
-  relay: "Sunucu üzerinden",
+  cable: "Kablo",
+  local: "Yerel Ağ",
+  internet: "İnternet",
+  relay: "Sunucu",
 };
 
 export function DevicesTool() {
@@ -191,6 +192,18 @@ function Browser({ device }: { device: PairedDevice }) {
     };
   }, [device.id, here, running, attempt]);
 
+  // A cable was plugged in or pulled out, perhaps in the middle of a copy.
+  useEffect(() => {
+    const events = onDeviceEvent((e) => {
+      if (e.type !== "route") return;
+      setAttempt((a) => a + 1);
+      if (here) devicesPing(device.id).then(setRoute, () => {});
+    });
+    return () => {
+      events.then((stop) => stop());
+    };
+  }, [device.id, here]);
+
   const places = reach.state === "here" ? reach.places : NO_PLACES;
   const list = useMemo(() => (places.length ? (path: string) => devicesList(device.id, path) : null), [device.id, places]);
   const pc = usePane(localList, pcPlaces);
@@ -262,7 +275,7 @@ function Browser({ device }: { device: PairedDevice }) {
                   <>
                     <h2>{device.name} şu an uzakta</h2>
                     <p>{reach.error}</p>
-                    <p className="muted">Ulaşılınca burası kendiliğinden açılır. Beklemeden devam etmek için kabloyu takıp Kabloyla sekmesini aç.</p>
+                    <p className="muted">Ulaşılınca burası kendiliğinden açılır. USB hata ayıklama açıksa kabloyu takman da yeter.</p>
                   </>
                 )}
                 {reach.state === "here" && (
@@ -280,8 +293,8 @@ function Browser({ device }: { device: PairedDevice }) {
         />
       </div>
       {here && route && (
-        <p className="muted route" title="Aynı ağdayken dosyalar internete çıkmaz.">
-          Bağlantı: {ROUTES[route]}
+        <p className="muted route" title="Kablo ve Yerel Ağ internet harcamaz.">
+          Bağlı · {ROUTES[route]}
         </p>
       )}
       <JobBar job={job} />

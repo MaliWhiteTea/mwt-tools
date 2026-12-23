@@ -3,10 +3,12 @@
 
 use std::fs::File;
 use std::net::IpAddr;
+use std::os::android::net::SocketAddrExt;
 use std::os::fd::FromRawFd;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
 use std::sync::{LazyLock, Mutex};
+use std::time::Duration;
 
 use jni::objects::{GlobalRef, JClass, JIntArray, JLongArray, JObject, JObjectArray, JString, JValue};
 use jni::sys::{jboolean, jlong, jstring};
@@ -174,6 +176,29 @@ async fn run(call: Call) -> Result<Value, String> {
     }
 }
 
+/// The computer reaches us here through adb while a cable is plugged in.
+async fn listen_on_cable(link: Link) {
+    let listen = || {
+        let address = std::os::unix::net::SocketAddr::from_abstract_name("mwt-tools-link")?;
+        let listener = std::os::unix::net::UnixListener::bind_addr(&address)?;
+        listener.set_nonblocking(true)?;
+        tokio::net::UnixListener::from_std(listener)
+    };
+    let Ok(listener) = listen() else { return };
+    loop {
+        let Ok((stream, _)) = listener.accept().await else {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            continue;
+        };
+        // adb runs as "shell", or as root on some phones. Other apps have no
+        // business here, although they could not get past the keys anyway.
+        if stream.peer_cred().is_ok_and(|c| matches!(c.uid(), 0 | 2000)) {
+            let link = link.clone();
+            tokio::spawn(async move { link.accept_cable(stream).await });
+        }
+    }
+}
+
 fn answer(env: &mut JNIEnv, result: Result<Value, String>) -> jstring {
     let text = match result {
         Ok(v) => json!({ "ok": v }),
@@ -217,7 +242,9 @@ pub extern "system" fn Java_com_maliwhitetea_mwttools_Native_start(
             store: config.store,
             port: PORT,
         };
-        *link = Some(RUNTIME.block_on(Link::start(config, host))?);
+        let started = RUNTIME.block_on(Link::start(config, host))?;
+        RUNTIME.spawn(listen_on_cable(started.clone()));
+        *link = Some(started);
         Ok(Value::Null)
     })();
     answer(&mut env, result)

@@ -3,8 +3,8 @@ import { listen } from "@tauri-apps/api/event";
 import { useSyncExternalStore } from "react";
 import { Entry, OnConflict, Place } from "../phone/api";
 
-/** How data reaches a device. Only "local" costs no internet data. */
-export type Route = "local" | "internet" | "relay";
+/** How data reaches a device. "cable" and "local" cost no internet data. */
+export type Route = "cable" | "local" | "internet" | "relay";
 
 export interface PairedDevice {
   id: string;
@@ -29,6 +29,7 @@ export interface TransferProgress {
 
 export type DeviceEvent =
   | { type: "peers" }
+  | { type: "route" }
   | { type: "paired"; name: string }
   | { type: "busy"; active: number }
   | { type: "received"; from: string; name: string; path: string }

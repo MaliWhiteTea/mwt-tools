@@ -202,7 +202,8 @@ class MainActivity : ComponentActivity() {
     private fun ComputerCard(computer: Computer) = Panel {
         var looked by remember { mutableStateOf(false) }
         var route by remember { mutableStateOf<String?>(null) }
-        LaunchedEffect(computer.id, onScreen) {
+        val cableChanges by Link.cableChanges.collectAsState()
+        LaunchedEffect(computer.id, onScreen, cableChanges) {
             while (onScreen) {
                 route = runCatching { Link.ping(computer.id) }.getOrNull()
                 looked = true
@@ -212,9 +213,10 @@ class MainActivity : ComponentActivity() {
         Text(computer.name, style = MaterialTheme.typography.titleLarge)
         Text(
             when (route) {
-                "local" -> "Bağlı · Doğrudan, aynı ağda"
-                "internet" -> "Bağlı · Doğrudan, internet üzerinden"
-                "relay" -> "Bağlı · Sunucu üzerinden"
+                "cable" -> "Bağlı · Kablo"
+                "local" -> "Bağlı · Yerel Ağ"
+                "internet" -> "Bağlı · İnternet"
+                "relay" -> "Bağlı · Sunucu"
                 else -> if (looked) "Şu an ulaşılamıyor" else "Aranıyor…"
             },
             color = if (route != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,

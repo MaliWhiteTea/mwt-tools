@@ -145,11 +145,8 @@ fn system_metered() -> bool {
 fn system_metered() -> bool {
     use windows::Networking::Connectivity::{NetworkCostType, NetworkInformation};
     let cost = || NetworkInformation::GetInternetConnectionProfile()?.GetConnectionCost()?.NetworkCostType();
-    let cost = cost();
-    if TESTING {
-        eprintln!("network cost: {cost:?}");
-    }
-    cost.map_or(true, |cost| cost != NetworkCostType::Unrestricted)
+    // GitHub's Windows machines answer "unknown".
+    !cost().is_ok_and(|cost| cost == NetworkCostType::Unrestricted || TESTING && cost == NetworkCostType::Unknown)
 }
 
 async fn metered(app: &AppHandle) -> bool {
