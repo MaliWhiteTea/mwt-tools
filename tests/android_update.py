@@ -27,7 +27,10 @@ class Handler(http.server.SimpleHTTPRequestHandler):
 
 
 def adb(*command, **options):
-    return subprocess.run(["adb", *command], capture_output=True, text=True, check=True, **options).stdout
+    done = subprocess.run(["adb", *command], capture_output=True, text=True, **options)
+    if done.returncode:
+        raise SystemExit(f"FAILED: adb {' '.join(command)}\n{done.stdout}{done.stderr}")
+    return done.stdout
 
 
 def shell(command):
@@ -45,6 +48,11 @@ def wait(what, check, seconds=90):
 
 def installed():
     return next(line for line in shell(f"dumpsys package {APP}").splitlines() if "lastUpdateTime" in line)
+
+
+def uses(dump, transport):
+    default = next(line.split(":")[1].strip() for line in dump.splitlines() if "Active default network" in line)
+    return any(f"network{{{default}}}" in line and f"Transports: {transport}" in line for line in dump.splitlines())
 
 
 def look():
@@ -82,8 +90,12 @@ def main(key, apk):
     shell(f"appops set {APP} REQUEST_INSTALL_PACKAGES allow")
 
     def expensive(yes):
-        shell(f"cmd netpolicy set metered-network AndroidWifi {'true' if yes else 'false'}")
-        time.sleep(5)
+        shell(f"svc wifi {'disable' if yes else 'enable'}")
+        transport = "CELLULAR" if yes else "WIFI"
+        # The line of the default network names it and says what it can do.
+        dump = lambda: shell("dumpsys connectivity")  # noqa: E731
+        wait(f"the phone uses {transport}", lambda: uses(dump(), transport))
+        time.sleep(3)
 
     before = installed()
     offer("90.0.0", key)

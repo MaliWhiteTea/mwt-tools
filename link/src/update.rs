@@ -9,7 +9,7 @@ use std::time::Duration;
 use ring::digest::{Context, SHA256};
 use ring::signature::{ED25519, UnparsedPublicKey};
 use serde::Deserialize;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt, SeekFrom};
 
 /// The public half of the key that signs releases. Tests build the app with
 /// a key of their own.
@@ -169,8 +169,9 @@ pub async fn download(update: &Update, dir: &Path, mut progress: impl FnMut(u64)
             let _ = std::fs::remove_file(old.path());
         }
     }
-    let mut file = tokio::fs::OpenOptions::new().create(true).append(true).open(&part).await.map_err(disk)?;
-    let mut done = file.metadata().await.map_err(disk)?.len();
+    // Not opened for appending: Windows could not empty such a file.
+    let mut file = tokio::fs::OpenOptions::new().create(true).write(true).truncate(false).open(&part).await.map_err(disk)?;
+    let mut done = file.seek(SeekFrom::End(0)).await.map_err(disk)?;
     if done < update.size {
         let mut request = client()?.get(&update.url);
         if done > 0 {
@@ -181,7 +182,7 @@ pub async fn download(update: &Update, dir: &Path, mut progress: impl FnMut(u64)
             206 if done > 0 => {}
             200 => {
                 file.set_len(0).await.map_err(disk)?;
-                done = 0;
+                done = file.seek(SeekFrom::Start(0)).await.map_err(disk)?;
             }
             _ => return Err(FAILED.into()),
         }
