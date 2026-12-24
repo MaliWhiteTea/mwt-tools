@@ -43,12 +43,6 @@ export const MuteIcon = () => (
     <path d="m22 9-6 6M16 9l6 6" />
   </svg>
 );
-export const PhoneIcon = () => (
-  <svg {...base}>
-    <rect x="6" y="2" width="12" height="20" rx="2" />
-    <path d="M11 18h2" />
-  </svg>
-);
 export const FolderIcon = () => (
   <svg {...base} width={18} height={18}>
     <path d="M3 6a2 2 0 0 1 2-2h4l2 3h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
@@ -69,5 +63,12 @@ export const RefreshIcon = () => (
   <svg {...base} width={18} height={18}>
     <path d="M21 12a9 9 0 1 1-2.6-6.4L21 8" />
     <path d="M21 3v5h-5" />
+  </svg>
+);
+export const DevicesIcon = () => (
+  <svg {...base}>
+    <path d="M13 17H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v1" />
+    <path d="M7 21h6" />
+    <rect x="16" y="10" width="6" height="11" rx="1.5" />
   </svg>
 );

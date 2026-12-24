@@ -10,6 +10,10 @@ const compare: Record<SortKey, (a: Entry, b: Entry) => number> = {
   size: (a, b) => b.size - a.size || collator.compare(a.name, b.name),
 };
 
+/** Roots ("/" and "C:/") already end with a slash. */
+export const contains = (folder: string, path: string) =>
+  path === folder || path.startsWith(folder.endsWith("/") ? folder : `${folder}/`);
+
 /**
  * State of one file panel. `list` must keep its identity between renders;
  * null means there is nothing to browse yet (no phone).
@@ -73,7 +77,7 @@ export function usePane(list: ((path: string) => Promise<Entry[]>) | null, place
   const visible = useMemo(
     () =>
       entries
-        .filter((e) => hidden || !e.name.startsWith("."))
+        .filter((e) => hidden || !e.hidden)
         .sort((a, b) => Number(b.isDir) - Number(a.isDir) || compare[sort](a, b)),
     [entries, hidden, sort],
   );
@@ -82,7 +86,7 @@ export function usePane(list: ((path: string) => Promise<Entry[]>) | null, place
 
   // The place we are in: the longest one that contains the path.
   const place = places
-    .filter((p) => path === p.path || path?.startsWith(p.path === "/" ? "/" : p.path + "/"))
+    .filter((p) => path && contains(p.path, path))
     .sort((a, b) => b.path.length - a.path.length)[0];
 
   return {

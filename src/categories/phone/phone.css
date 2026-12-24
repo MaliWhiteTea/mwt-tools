@@ -34,8 +34,8 @@
 
 .file-pane { display: flex; flex-direction: column; gap: var(--space-2); min-height: 0; padding: var(--space-3); }
 .pane-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); min-height: 32px; }
-.pane-tools { display: flex; gap: var(--space-2); margin-left: auto; }
-.pane-head button { padding: 3px var(--space-2); font-size: 13px; }
+.pane-tools { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-2); margin-left: auto; }
+.pane-head button { padding: 3px var(--space-2); font-size: 13px; white-space: nowrap; }
 .pane-head select { font-size: 13px; max-width: 160px; }
 
 .file-pane > * { flex-shrink: 0; }
@@ -94,6 +94,10 @@
 .no-phone h2 { margin: 0 0 var(--space-3); font-size: 18px; }
 .no-phone ol { margin: 0; padding-left: var(--space-5); }
 .no-phone li { margin-bottom: var(--space-2); }
+.no-phone ul { margin: 0; padding-left: var(--space-5); }
+.link-button { padding: 0; border: 0; background: none; color: var(--accent); font: inherit; }
+.wifi-on { display: inline-block; width: 8px; height: 8px; margin-right: 6px; border-radius: 50%; background: var(--success); }
+.driver-help summary { cursor: pointer; color: var(--accent); }
 
 .job-bar { display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-3) var(--space-4); }
 .job-line { display: flex; align-items: center; gap: var(--space-3); min-width: 0; }

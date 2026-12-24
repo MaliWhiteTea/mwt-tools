@@ -31,6 +31,23 @@ fn stat_output_is_parsed_strictly() {
 }
 
 #[test]
+fn names_are_made_safe_for_windows() {
+    for (phone, pc) in [
+        ("foto.jpg", "foto.jpg"),
+        ("şöyle böyle.txt", "şöyle böyle.txt"),
+        ("12:30?.jpg", "12_30_.jpg"),
+        (r"..\..\x", ".._.._x"),
+        ("son.", "son_"),
+        ("nul.txt", "_nul.txt"),
+        ("COM1", "_COM1"),
+        ("COM10", "COM10"),
+        ("Contacts", "Contacts"),
+    ] {
+        assert_eq!(windows_name(phone), pc);
+    }
+}
+
+#[test]
 fn numbered_names_keep_the_extension() {
     assert_eq!(numbered("/a/foto.jpg", 1), "/a/foto (1).jpg");
     assert_eq!(numbered("/a.b/foto", 2), "/a.b/foto (2)");
@@ -75,12 +92,21 @@ fn long_argument_lists_are_split() {
     assert_eq!(groups.iter().map(|g| g.split(' ').count()).sum::<usize>(), 2000);
 }
 
-/// Full round trip on a real phone. Only touches a folder it creates itself.
+/// Also starts the adb server when none is running, which must not hang.
+#[test]
+#[ignore = "needs adb"]
+fn adb_answers() {
+    adb::devices().unwrap();
+}
+
+/// Full round trip on a real phone, or on `tests/fake_phone.py`. Only touches a folder it creates itself.
 /// Run with: MWT_TEST_PHONE=<serial> cargo test real_phone -- --ignored --nocapture
 #[test]
 #[ignore = "needs a connected phone"]
 fn real_phone_round_trip() {
     let serial = std::env::var("MWT_TEST_PHONE").expect("set MWT_TEST_PHONE to the phone's serial");
+    let device = adb::devices().unwrap().into_iter().find(|d| d.serial == serial).expect("phone is connected");
+    assert_eq!(device.state, adb::DeviceState::Ready);
     let name = format!("mwt-tools-deneme-{}", std::process::id());
     make_dir(&serial, "/sdcard", &name).unwrap();
     let remote = format!("/sdcard/{name}");
@@ -99,7 +125,7 @@ fn round_trip(serial: &str, remote: &str, local: &Path) {
     fs::write(src.join("bos.txt"), "").unwrap();
     let big: Vec<u8> = (0..60_000_000u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 24) as u8).collect();
     fs::write(src.join("büyük.bin"), &big).unwrap();
-    let s = |p: &Path| p.to_str().unwrap().to_string();
+    let s = |p: &Path| local_path(p.to_str().unwrap());
 
     let control = Control::default();
     let emit = |_: Progress| {};
@@ -174,7 +200,7 @@ fn round_trip(serial: &str, remote: &str, local: &Path) {
 
     // Delete: nothing goes away unless the backup is complete
     let targets = [on_phone.clone(), format!("{remote}/ABC")];
-    let backup = local.join("yedekler/yedek-1");
+    let backup = Path::new(&s(local)).join("yedekler/yedek-1");
     fs::create_dir_all(&backup).unwrap();
     assert!(op.delete(&targets, Some(&backup)).unwrap_err().contains("hiçbir şey silinmedi"));
     let stop = |p: Progress| if p.phase == "copy" { control.cancel() };

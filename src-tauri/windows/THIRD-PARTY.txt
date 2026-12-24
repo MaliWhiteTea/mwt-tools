@@ -1,0 +1,15 @@
+MWT Tools for Windows is installed together with these separate programs.
+They are unmodified and MWT Tools only runs them as external commands.
+
+FFmpeg 9.1 (ffmpeg.exe, ffprobe.exe)
+  License:  GNU General Public License v3, see ffmpeg-LICENSE.txt
+  Build:    "essentials" build by Gyan Doshi, https://www.gyan.dev/ffmpeg/builds/
+            Configuration and library versions: ffmpeg-README.txt
+  Source:   https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz
+            https://github.com/FFmpeg/FFmpeg/tree/n9.1
+
+Android Debug Bridge 37.0.4 (adb.exe, AdbWinApi.dll, AdbWinUsbApi.dll)
+  License:  Apache License 2.0 and others, see adb-NOTICE.txt
+  Build:    Android SDK Platform-Tools by Google,
+            https://developer.android.com/tools/releases/platform-tools
+  Source:   https://android.googlesource.com/platform/packages/modules/adb

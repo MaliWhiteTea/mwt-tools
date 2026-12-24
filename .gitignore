@@ -25,3 +25,6 @@ dist-ssr
 
 # KDE
 .directory
+
+# Python
+__pycache__

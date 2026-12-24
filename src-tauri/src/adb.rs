@@ -5,21 +5,25 @@
 //! progress on a terminal, and one connection can carry many files.
 
 use std::io::{Read, Write};
-use std::net::TcpStream;
+use std::net::{SocketAddr, TcpStream};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
 use serde::Serialize;
 
+use crate::ffmpeg::{command, find_tool};
+
 /// Largest DATA block the sync protocol allows.
 const CHUNK: usize = 64 * 1024;
 
+/// An adb the user installed comes first: two different versions would keep
+/// restarting each other's server. The Windows build ships its own as a fallback.
 pub fn find_adb() -> Option<PathBuf> {
-    which::which("adb").ok()
+    which::which("adb").ok().or_else(|| find_tool("adb"))
 }
 
 fn adb() -> Result<Command, String> {
-    let mut cmd = Command::new(find_adb().ok_or("adb bulunamadı. Kurmak için: sudo pacman -S android-tools")?);
+    let mut cmd = command(&find_adb().ok_or("adb bulunamadı.")?);
     cmd.stdin(Stdio::null());
     Ok(cmd)
 }
@@ -30,7 +34,7 @@ fn friendly(msg: &str) -> String {
     if m.contains("unauthorized") {
         "Telefon bu bilgisayara henüz izin vermedi.".into()
     } else if m.contains("not found") && m.contains("device") || m.contains("no devices") || m.contains("offline") {
-        "Telefonla bağlantı kesildi. Kabloyu kontrol et.".into()
+        "Telefonla bağlantı kesildi. Kabloyu ya da kablosuz bağlantıyı kontrol et.".into()
     } else {
         m.to_string()
     }
@@ -51,6 +55,8 @@ pub struct Device {
     pub serial: String,
     pub model: String,
     pub state: DeviceState,
+    /// Connected through the network, so the serial is an address.
+    pub wireless: bool,
 }
 
 pub fn devices() -> Result<Vec<Device>, String> {
@@ -59,6 +65,36 @@ pub fn devices() -> Result<Vec<Device>, String> {
         return Err(friendly(&String::from_utf8_lossy(&out.stderr)));
     }
     Ok(parse_devices(&String::from_utf8_lossy(&out.stdout)))
+}
+
+/// Run a short adb command and return everything it printed.
+pub fn run(args: &[&str]) -> Result<String, String> {
+    let out = adb()?.args(args).output().map_err(|e| e.to_string())?;
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    if out.status.success() { Ok(text) } else { Err(friendly(&text)) }
+}
+
+pub fn connect(address: &str) -> Result<(), String> {
+    let text = run(&["connect", address])?;
+    // Older versions report failure only in the text. A phone that still has
+    // to allow this computer "fails to authenticate" but stays connected.
+    if text.contains("connected to") || text.contains("failed to authenticate") {
+        Ok(())
+    } else {
+        Err(friendly(&text))
+    }
+}
+
+/// Forget a network connection. It is fine if there is none.
+pub fn disconnect(address: &str) {
+    // adb drops it in the background and may still list it as offline.
+    for _ in 0..15 {
+        let _ = run(&["disconnect", address]);
+        if !devices().is_ok_and(|all| all.iter().any(|d| d.serial == address)) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
 }
 
 fn parse_devices(text: &str) -> Vec<Device> {
@@ -80,7 +116,8 @@ fn parse_devices(text: &str) -> Vec<Device> {
                 .split_whitespace()
                 .find_map(|w| w.strip_prefix("model:"))
                 .map_or_else(|| serial.to_string(), |m| m.replace('_', " "));
-            Some(Device { serial: serial.into(), model, state })
+            let wireless = serial.parse::<SocketAddr>().is_ok();
+            Some(Device { serial: serial.into(), model, state, wireless })
         })
         .collect()
 }
@@ -88,6 +125,18 @@ fn parse_devices(text: &str) -> Vec<Device> {
 /// Quote a string so the phone's shell takes it literally.
 pub fn quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', r"'\''"))
+}
+
+/// adb.exe writes its output in text mode, which turns every "\n" into "\r\n".
+fn undo_crlf(out: Vec<u8>) -> Vec<u8> {
+    let mut fixed = Vec::with_capacity(out.len());
+    for b in out {
+        if b == b'\n' && fixed.last() == Some(&b'\r') {
+            fixed.pop();
+        }
+        fixed.push(b);
+    }
+    fixed
 }
 
 pub struct ShellOutput {
@@ -104,7 +153,7 @@ pub fn shell_raw(serial: &str, script: &str) -> Result<ShellOutput, String> {
         .map_err(|e| e.to_string())?;
     Ok(ShellOutput {
         code: out.status.code().unwrap_or(-1),
-        stdout: out.stdout,
+        stdout: if cfg!(windows) { undo_crlf(out.stdout) } else { out.stdout },
         stderr: friendly(&String::from_utf8_lossy(&out.stderr)),
     })
 }
@@ -122,6 +171,11 @@ pub fn shell(serial: &str, script: &str) -> Result<Vec<u8>, String> {
     Ok(out.stdout)
 }
 
+/// Where the adb server listens.
+pub fn port() -> u16 {
+    std::env::var("ANDROID_ADB_SERVER_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(5037)
+}
+
 /// One connection to the phone's file sync service.
 /// After any error the connection is unusable; open a new one.
 pub struct Sync {
@@ -130,11 +184,7 @@ pub struct Sync {
 
 impl Sync {
     pub fn open(serial: &str) -> Result<Self, String> {
-        let port = std::env::var("ANDROID_ADB_SERVER_PORT")
-            .ok()
-            .and_then(|p| p.parse().ok())
-            .unwrap_or(5037u16);
-        let stream = TcpStream::connect(("127.0.0.1", port))
+        let stream = TcpStream::connect(("127.0.0.1", port()))
             .map_err(|e| format!("adb sunucusuna bağlanılamadı: {e}"))?;
         let mut sync = Sync { stream };
         sync.service(&format!("host:transport:{serial}"))?;
@@ -273,7 +323,7 @@ impl Sync {
 }
 
 fn lost() -> String {
-    "Telefonla bağlantı kesildi. Kabloyu kontrol et.".into()
+    "Telefonla bağlantı kesildi. Kabloyu ya da kablosuz bağlantıyı kontrol et.".into()
 }
 
 #[cfg(test)]
@@ -286,13 +336,20 @@ mod tests {
             ABC123                 device usb:1-2 product:x model:Pixel_8 device:y transport_id:2\n\
             DEF456                 unauthorized usb:1-3 transport_id:3\n\
             GHI789                 no permissions (user in plugdev group; are your udev rules wrong?); see [http://x] usb:1-4\n\
-            JKL012                 offline usb:1-5\n\n";
+            JKL012                 offline usb:1-5\n\
+            10.0.0.1:5555          device product:x model:Pixel_8 device:y transport_id:6\n\n";
         let got = parse_devices(text);
         let states: Vec<_> = got.iter().map(|d| d.state).collect();
         use DeviceState::*;
-        assert_eq!(states, [Ready, Unauthorized, NoPermission, Offline]);
+        assert_eq!(states, [Ready, Unauthorized, NoPermission, Offline, Ready]);
+        assert_eq!(got.iter().map(|d| d.wireless).collect::<Vec<_>>(), [false, false, false, false, true]);
         assert_eq!(got[0].model, "Pixel 8");
         assert_eq!(got[1].model, "DEF456");
+    }
+
+    #[test]
+    fn text_mode_output_is_restored() {
+        assert_eq!(undo_crlf(b"a/\r\nb\rc/\n\r\r\n".to_vec()), b"a/\nb\rc/\n\r\n");
     }
 
     #[test]

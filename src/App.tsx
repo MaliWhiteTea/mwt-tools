@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { useEffect, useState } from "react";
 import { categories } from "./categories/registry";
 import { Home } from "./components/Home";
 import { BackIcon, MoonIcon, SunIcon } from "./components/Icons";
@@ -35,6 +36,8 @@ function Shell() {
 }
 
 export default function App() {
+  // A new version that never gets here is replaced by the previous one.
+  useEffect(() => void invoke("update_works").catch(() => {}), []);
   return (
     <ThemeProvider>
       <Shell />

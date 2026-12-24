@@ -5,6 +5,15 @@ export interface Device {
   serial: string;
   model: string;
   state: "ready" | "unauthorized" | "noPermission" | "offline";
+  wireless: boolean;
+}
+
+/** A phone that can be reached again without a cable. */
+export interface WifiPhone {
+  /** "192.168.1.5:5555", also its serial while connected. */
+  address: string;
+  /** The phone's own serial number. */
+  id: string;
 }
 
 export interface PhoneStatus {
@@ -24,6 +33,7 @@ export interface Entry {
   size: number;
   /** Seconds since 1970. */
   mtime: number;
+  hidden: boolean;
 }
 
 export interface Progress {
@@ -66,6 +76,10 @@ export const phoneRename = (serial: string, path: string, newName: string) =>
 export const phoneMkdir = (serial: string, parent: string, name: string) =>
   invoke<void>("phone_mkdir", { serial, parent, name });
 export const phoneCancel = () => invoke<void>("phone_cancel");
+
+export const phoneWifiOpen = (serial: string) => invoke<WifiPhone>("phone_wifi_open", { serial });
+export const phoneWifiReconnect = (phone: WifiPhone) => invoke<WifiPhone>("phone_wifi_reconnect", { phone });
+export const phoneWifiClose = (serial: string) => invoke<void>("phone_wifi_close", { serial });
 
 export const onPhoneProgress = (cb: (p: Progress) => void): Promise<UnlistenFn> =>
   listen<Progress>("phone-progress", (e) => cb(e.payload));

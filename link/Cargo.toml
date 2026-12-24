@@ -1,0 +1,26 @@
+[package]
+name = "mwt-link"
+version = "0.1.0"
+description = "Device pairing and encrypted file transfer shared by the MWT Tools desktop and Android apps"
+edition = "2024"
+
+[dependencies]
+iroh = { version = "1.7", default-features = false, features = ["tls-ring", "unstable-custom-transports"] }
+# The types that iroh uses in its interface for custom transports.
+iroh-base = "1"
+n0-watcher = "1"
+noq-udp = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "fs", "io-util", "sync", "time"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ring = "0.17"
+data-encoding = "2"
+# For updates. The same versions that iroh uses anyway.
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+webpki-roots = "1"
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { version = "1", features = ["net"] }
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }

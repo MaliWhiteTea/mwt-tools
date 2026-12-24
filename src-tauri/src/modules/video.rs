@@ -27,6 +27,13 @@ pub struct ExportState {
     cancelled: Arc<Mutex<bool>>,
 }
 
+impl ExportState {
+    #[cfg(any(target_os = "linux", windows))]
+    pub fn running(&self) -> bool {
+        self.child.lock().unwrap().is_some()
+    }
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VideoInfo {
@@ -140,13 +147,18 @@ pub fn build_args(o: &ExportOptions, speed: f64) -> Vec<String> {
     a
 }
 
+/// Also true for two spellings of one file, such as "a.mp4" and "A.MP4" on Windows.
+fn same_file(a: &str, b: &str) -> bool {
+    a == b || matches!((std::fs::canonicalize(a), std::fs::canonicalize(b)), (Ok(a), Ok(b)) if a == b)
+}
+
 #[tauri::command]
 pub async fn export_video(
     app: AppHandle,
     state: State<'_, ExportState>,
     options: ExportOptions,
 ) -> Result<String, String> {
-    if options.input == options.output {
+    if same_file(&options.input, &options.output) {
         return Err("Çıktı dosyası kaynak dosyayla aynı olamaz.".into());
     }
     let speed = sanitize_speed(options.speed)?;

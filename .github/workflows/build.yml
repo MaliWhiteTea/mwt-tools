@@ -1,0 +1,208 @@
+name: Build
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      PHONE: 127.0.0.1:5599
+      INSTALLED: ${{ github.workspace }}\installed\MWT Tools
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          cache-on-failure: true
+      - run: npm ci
+      - name: Download adb and FFmpeg
+        run: node scripts/fetch-windows-tools.mjs
+
+      - name: Unit tests, FFmpeg exports and file copies with a fake phone
+        run: |
+          $env:PATH = "${{ github.workspace }}\src-tauri\windows\tools;$env:PATH"
+          Start-Process python -ArgumentList "tests\fake_phone.py", "5599" -RedirectStandardOutput phone1.log -RedirectStandardError phone1-errors.log
+          cd src-tauri
+          cargo test
+          if ($LASTEXITCODE) { exit 1 }
+          adb kill-server
+          cargo test adb_answers -- --ignored
+          if ($LASTEXITCODE) { exit 1 }
+          adb connect $env:PHONE
+          $env:MWT_TEST_PHONE = $env:PHONE
+          cargo test real_phone -- --ignored --nocapture
+          $failed = $LASTEXITCODE
+          if (!$failed) {
+            cargo test real_wifi -- --ignored --nocapture
+            $failed = $LASTEXITCODE
+          }
+          adb kill-server
+          exit $failed
+        timeout-minutes: 30
+
+      - name: Build the installer
+        run: npm run build:windows
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: MWT-Tools-Windows
+          path: src-tauri/target/release/bundle/nsis/*-setup.exe
+          if-no-files-found: error
+
+      - name: Install it and use the app
+        timeout-minutes: 10
+        run: |
+          $setup = (Get-Item src-tauri\target\release\bundle\nsis\*-setup.exe).FullName
+          Start-Process $setup -ArgumentList "/S", "/D=$env:INSTALLED" -Wait
+          Get-ChildItem -Recurse $env:INSTALLED | Select-Object FullName, Length | Format-Table -AutoSize
+          npm install --no-save playwright-core
+          # Programs started by the previous step are gone by now.
+          Start-Process python -ArgumentList "tests\fake_phone.py", "5599" -RedirectStandardOutput phone2.log -RedirectStandardError phone2-errors.log
+          $env:TEST_VIDEO = "$env:RUNNER_TEMP\örnek video.mp4"
+          & "$env:INSTALLED\ffmpeg.exe" -v error -f lavfi -i testsrc=size=320x240:rate=25:duration=4 -f lavfi -i sine=duration=4 -c:v libx264 -pix_fmt yuv420p -c:a aac $env:TEST_VIDEO
+          # WebView2 ignores its environment variable here because the runner is an administrator.
+          $policy = "HKLM:\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments"
+          New-Item $policy -Force | Out-Null
+          Set-ItemProperty $policy -Name "mwt-tools.exe" -Value "--remote-debugging-port=9222"
+          $path = $env:PATH
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          Start-Process "$env:INSTALLED\mwt-tools.exe"
+          $env:PATH = $path
+          Start-Sleep 5
+          Get-CimInstance Win32_Process | Where-Object Name -Match "mwt-tools|msedgewebview2" | Format-List Name, CommandLine
+          & "$env:INSTALLED\adb.exe" connect $env:PHONE
+          node tests\windows_ui.mjs screenshots
+          if ($LASTEXITCODE) { exit 1 }
+
+          # The background adb server must not get in the way of an update or removal.
+          Stop-Process -Name mwt-tools
+          (Get-Process adb).Path
+          Start-Process $setup -ArgumentList "/S", "/D=$env:INSTALLED" -Wait
+          & "$env:INSTALLED\adb.exe" start-server
+          Start-Process "$env:INSTALLED\uninstall.exe" -ArgumentList "/S" -Wait
+          Start-Sleep 10
+          if (Test-Path "$env:INSTALLED\adb.exe") { throw "adb.exe was left behind" }
+
+      # The program alone. Installed apps update themselves with this.
+      - uses: actions/upload-artifact@v7
+        with:
+          name: app-windows
+          path: src-tauri/target/release/mwt-tools.exe
+          if-no-files-found: error
+
+      - name: Let an installed app update itself, also to a broken version
+        timeout-minutes: 25
+        run: |
+          $env:MWT_UPDATE_KEY = python tests\update.py key test.pem
+          npm run tauri build -- --debug --no-bundle
+          if ($LASTEXITCODE) { exit 1 }
+          $setup = (Get-Item src-tauri\target\release\bundle\nsis\*-setup.exe).FullName
+          Start-Process $setup -ArgumentList "/S", "/D=$env:INSTALLED" -Wait
+          Copy-Item src-tauri\target\debug\mwt-tools.exe "$env:INSTALLED\mwt-tools.exe" -Force
+          python -u tests\update.py run test.pem "$env:INSTALLED\mwt-tools.exe"
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: test-output
+          path: |
+            screenshots
+            phone*.log
+
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev ffmpeg xvfb dbus-x11
+      - run: npm ci
+      - run: npm run build
+      - run: cargo test
+        working-directory: src-tauri
+      - run: cargo test
+        working-directory: link
+      - name: Copy on a simulated hotspot without using mobile data
+        timeout-minutes: 10
+        run: |
+          (cd link && cargo build --example device)
+          sudo modprobe sch_netem || sudo apt-get install -y "linux-modules-extra-$(uname -r)"
+          sudo tests/hotspot.sh link/target/debug/examples/device
+      - run: npm run tauri build -- --no-bundle
+      - uses: actions/upload-artifact@v7
+        with:
+          name: app-linux
+          path: src-tauri/target/release/mwt-tools
+          if-no-files-found: error
+      - name: Let an installed app update itself, also to a broken version
+        timeout-minutes: 20
+        run: |
+          export MWT_UPDATE_KEY=$(python3 tests/update.py key test.pem)
+          npm run tauri build -- --debug --no-bundle
+          strip src-tauri/target/debug/mwt-tools
+          xvfb-run -a dbus-run-session -- python3 -u tests/update.py run test.pem src-tauri/target/debug/mwt-tools
+
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+      - run: rustup target add aarch64-linux-android
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: android/rust
+      - run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;28.2.13676358" "platforms;android-36"
+      # Not signed: the key never leaves the owner's computer.
+      - run: ./gradlew :app:assembleRelease
+        working-directory: android
+      - uses: actions/upload-artifact@v7
+        with:
+          name: app-android
+          path: android/app/build/outputs/apk/release/app-release-unsigned.apk
+          if-no-files-found: error
+      - name: Open it on an emulator and let it update itself
+        timeout-minutes: 30
+        run: |
+          cp android/app/build/outputs/apk/release/app-release-unsigned.apk app.apk
+          export MWT_UPDATE_KEY=$(python3 tests/update.py key test.pem)
+          (cd android && ./gradlew :app:assembleRelease)
+          tests/android.sh app.apk android/app/build/outputs/apk/release/app-release-unsigned.apk test.pem
+
+  # Only exists when everything above passed. scripts/publish.py waits for it.
+  release:
+    needs: [windows, linux, android]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: built
+      - run: python3 scripts/release-json.py built | tee release.json
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release
+          path: release.json

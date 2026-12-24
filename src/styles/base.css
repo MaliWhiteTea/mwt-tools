@@ -98,3 +98,7 @@ input[type="range"] { accent-color: var(--accent); width: 100%; }
 .muted { color: var(--text-muted); }
 .error { color: var(--danger); white-space: pre-wrap; user-select: text; }
 .success { color: var(--success); }
+
+.updates { margin-top: var(--space-6); font-size: 14px; }
+.updates .panel { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); margin-bottom: var(--space-3); }
+.updates-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-4); }

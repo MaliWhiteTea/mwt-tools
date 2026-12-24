@@ -20,7 +20,7 @@ cat > "$APPS/mwt-tools.desktop" <<DESKTOP
 [Desktop Entry]
 Type=Application
 Name=MWT Tools
-Comment=Günlük işler için internetsiz araçlar
+Comment=Günlük işler için araçlar
 Exec=$DEST/mwt-tools
 Icon=$DEST/icon.png
 Terminal=false

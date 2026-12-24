@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { BackIcon } from "../../components/Icons";
+import { platform, shownPath } from "../../platform";
 import {
   Device,
   Direction,
@@ -15,14 +16,16 @@ import {
   phoneStatus,
   PhoneStatus,
   phoneTransfer,
+  photoBytes,
   Place,
 } from "./api";
-import { ConflictDialog, DeleteDialog, NameDialog } from "./Dialogs";
+import { ConflictDialog, DeleteDialog, NameDialog, WifiDialog } from "./Dialogs";
 import { FilePane } from "./FilePane";
 import { formatSize, photoType, stamp } from "./format";
 import { Copy, Job, setJob, useJob } from "./jobStore";
 import { PhotoPreview } from "./PhotoPreview";
 import { Pane, usePane } from "./usePane";
+import { useWifi, Wifi } from "./wifi";
 import "./phone.css";
 
 type Dialog = "delete" | "rename" | "mkdir" | null;
@@ -36,10 +39,17 @@ export function PhoneTool() {
   const [pcPlaces, setPcPlaces] = useState<Place[]>(NO_PLACES);
   const [storage, setStorage] = useState<{ serial: string; places: Place[] } | null>(null);
   const [dialog, setDialog] = useState<Dialog>(null);
+  const [wifiDevice, setWifiDevice] = useState<Device | null>(null);
+  const wifi = useWifi();
   const job = useJob();
 
-  const devices = status?.devices ?? [];
-  const device = devices.find((d) => d.serial === chosen) ?? devices.find((d) => d.state === "ready") ?? devices[0];
+  // adb keeps listing a wireless phone for a while after it is gone.
+  const found = status?.devices ?? [];
+  const devices = found.filter((d) => !(d.wireless && d.state === "offline") || found.length === 1);
+  const readyDevices = devices.filter((d) => d.state === "ready");
+  // The cable is faster, so it wins unless the user chose otherwise.
+  const device =
+    devices.find((d) => d.serial === chosen) ?? readyDevices.find((d) => !d.wireless) ?? readyDevices[0] ?? devices[0];
   const serial = device?.state === "ready" ? device.serial : null;
 
   useEffect(() => {
@@ -84,7 +94,7 @@ export function PhoneTool() {
   const listPhone = useMemo(() => (ready && serial ? (path: string) => phoneList(serial, path) : null), [ready, serial]);
   const pc = usePane(localList, pcPlaces);
   const phone = usePane(listPhone, ready ? storage.places : NO_PLACES);
-  const running = job.kind === "running";
+  const running = job.kind === "running" || wifi.task != null;
 
   // Show what changed once a copy or delete ends.
   const ended = job.kind === "done" || job.kind === "error";
@@ -118,7 +128,7 @@ export function PhoneTool() {
   async function remove(folder: string | null) {
     if (!serial) return;
     const paths = phone.selection.map((e) => e.path);
-    const backup = folder && `${folder.replace(/\/$/, "")}/telefon-yedek-${stamp()}`;
+    const backup = folder && shownPath(`${folder.replace(/[\\/]$/, "")}/telefon-yedek-${stamp()}`);
     setDialog(null);
     setJob({ kind: "running", label: backup ? "Önce yedekleniyor" : "Siliniyor", progress: null });
     try {
@@ -131,6 +141,18 @@ export function PhoneTool() {
     } catch (e) {
       setJob({ kind: "error", message: String(e) });
     }
+  }
+
+  async function openWifi() {
+    const opened = await wifi.open(wifiDevice!.serial);
+    if (!opened) return;
+    // Switch over, so that the cable can go.
+    setChosen(opened.result.address);
+    setWifiDevice(null);
+  }
+
+  async function closeWifi() {
+    if (await wifi.close(wifiDevice!.serial)) setWifiDevice(null);
   }
 
   const home = pcPlaces[0]?.path ?? "";
@@ -168,7 +190,7 @@ export function PhoneTool() {
           locked={running}
           footer={<Preview pane={phone} serial={serial} />}
           empty={
-            serial && ready ? undefined : <NoPhone status={status} device={device} error={statusError} />
+            serial && ready ? undefined : <NoPhone status={status} device={device} error={statusError} wifi={wifi} />
           }
           tools={
             <>
@@ -176,11 +198,22 @@ export function PhoneTool() {
                 <select aria-label="Telefon seç" value={device?.serial} disabled={running} onChange={(e) => setChosen(e.target.value)}>
                   {devices.map((d) => (
                     <option key={d.serial} value={d.serial}>
-                      {d.model}
+                      {d.wireless ? "Kablosuz" : "Kablo"} · {d.model}
                     </option>
                   ))}
                 </select>
               )}
+              <button
+                disabled={running}
+                title={device?.wireless ? "Kablosuz bağlı" : "Kablosuz bağlan"}
+                onClick={() => {
+                  wifi.clearError();
+                  setWifiDevice(device!);
+                }}
+              >
+                {device?.wireless && <span className="wifi-on" />}
+                Kablosuz
+              </button>
               <button disabled={running || !phone.path || !!phone.error} onClick={() => setDialog("mkdir")}>
                 Yeni klasör
               </button>
@@ -205,10 +238,19 @@ export function PhoneTool() {
           onClose={() => setJob({ kind: "idle" })}
         />
       )}
+      {wifiDevice && (
+        <WifiDialog
+          device={wifiDevice}
+          wifi={wifi}
+          onOpen={openWifi}
+          onCloseAccess={closeWifi}
+          onClose={() => setWifiDevice(null)}
+        />
+      )}
       {dialog === "delete" && serial && phone.selection.length > 0 && (
         <DeleteDialog
           entries={phone.selection}
-          defaultFolder={`${home}/Telefon Yedekleri`}
+          defaultFolder={shownPath(`${home}/Telefon Yedekleri`)}
           onDelete={remove}
           onClose={() => setDialog(null)}
         />
@@ -244,7 +286,7 @@ export function PhoneTool() {
 function Preview({ pane, serial }: { pane: Pane; serial: string | null }) {
   const [entry, ...more] = pane.selection;
   if (!entry || more.length || entry.isDir || !photoType(entry.name)) return null;
-  return <PhotoPreview key={entry.path} entry={entry} serial={serial} />;
+  return <PhotoPreview key={`${serial}:${entry.path}`} entry={entry} load={(e) => photoBytes(serial, e)} />;
 }
 
 function JobBar({ job, onClose }: { job: Job; onClose: () => void }) {
@@ -295,7 +337,23 @@ function JobBar({ job, onClose }: { job: Job; onClose: () => void }) {
   );
 }
 
-function NoPhone({ status, device, error }: { status: PhoneStatus | null; device?: Device; error: string | null }) {
+function NoPhone({ status, device, error, wifi }: {
+  status: PhoneStatus | null;
+  device?: Device;
+  error: string | null;
+  wifi: Wifi;
+}) {
+  // A wireless phone that stopped answering is as good as none.
+  if (device?.wireless && device.state === "offline") device = undefined;
+  if (status?.adbInstalled && !error && !device && wifi.task && wifi.task !== "reconnect") {
+    return (
+      <div className="no-phone">
+        <h2>{wifi.task === "open" ? "Kablosuz bağlanıyor…" : "Kablosuz kapatılıyor…"}</h2>
+      </div>
+    );
+  }
+  if (status?.adbInstalled && !error && !device && wifi.phone) return <Reconnect wifi={wifi} />;
+
   let title = "Telefon aranıyor…";
   let body = null;
   if (error) {
@@ -303,7 +361,12 @@ function NoPhone({ status, device, error }: { status: PhoneStatus | null; device
     body = <p className="error">{error}</p>;
   } else if (status && !status.adbInstalled) {
     title = "adb kurulu değil";
-    body = (
+    body = platform === "windows" ? (
+      <p>
+        <code>adb.exe</code> uygulamayla birlikte gelir ama bulunamadı. Uygulamayı yeniden kur. Antivirüs programı
+        dosyayı karantinaya almış da olabilir.
+      </p>
+    ) : (
       <p>
         Telefonla konuşmak için <code>android-tools</code> paketi gerekir. Terminalde şunu çalıştır:
         <br />
@@ -314,8 +377,8 @@ function NoPhone({ status, device, error }: { status: PhoneStatus | null; device
     title = "Telefonda izin vermen gerekiyor";
     body = (
       <p>
-        Telefonun kilidini aç. <strong>USB hata ayıklamasına izin verilsin mi?</strong> sorusuna izin ver. Soru
-        görünmüyorsa kabloyu çıkarıp tekrar tak.
+        Telefonun kilidini aç. <strong>USB hata ayıklamasına izin verilsin mi?</strong> sorusuna izin ver.
+        {!device.wireless && " Soru görünmüyorsa kabloyu çıkarıp tekrar tak."}
       </p>
     );
   } else if (device?.state === "noPermission") {
@@ -350,6 +413,51 @@ function NoPhone({ status, device, error }: { status: PhoneStatus | null; device
       <h2>{title}</h2>
       {body}
       {status?.adbInstalled && !device && <p className="muted">Bağlandığında burası kendiliğinden açılır.</p>}
+      {platform === "windows" && status?.adbInstalled && !device && !error && (
+        <details className="driver-help">
+          <summary>Bunları yaptım ama telefon görünmüyor</summary>
+          <p>
+            Önce başka bir kablo dene, bazı kablolar yalnızca şarj eder. Yine görünmüyorsa Windows'ta telefonun USB
+            sürücüsü eksik olabilir:
+          </p>
+          <ol>
+            <li>
+              <strong>Ayarlar › Windows Update › Gelişmiş seçenekler › İsteğe bağlı güncellemeler</strong> bölümünde
+              telefonunla ilgili bir sürücü varsa kur.
+            </li>
+            <li>Yoksa telefonunun markasının sitesinden "USB driver" indirip kur.</li>
+            <li>Kabloyu çıkarıp tekrar tak.</li>
+          </ol>
+        </details>
+      )}
+    </div>
+  );
+}
+
+function Reconnect({ wifi }: { wifi: Wifi }) {
+  return (
+    <div className="no-phone">
+      <h2>Telefonun bağlı değil</h2>
+      <p>Bu telefona daha önce kablosuz bağlandın. Hotspot'u ya da ortak Wi-Fi'yi aç, sonra:</p>
+      <button className="primary" disabled={!!wifi.task} onClick={wifi.reconnect}>
+        {wifi.task ? "Bağlanıyor…" : "Kablosuz bağlan"}
+      </button>
+      {wifi.error && (
+        <>
+          <p className="error">{wifi.error}</p>
+          <ul>
+            <li>Bilgisayar telefonun hotspot'una ya da aynı Wi-Fi ağına bağlı mı?</li>
+            <li>Telefon yeniden başladıysa kabloyu bir kez tak ve <strong>Kablosuz</strong> düğmesiyle tekrar aç.</li>
+            <li>Bağlantı açıkken telefonun Wi-Fi adresi değiştiyse yine bir kez kablo takman gerekir.</li>
+          </ul>
+        </>
+      )}
+      <p className="muted">
+        Kabloyu takarsan burası kendiliğinden açılır.{" "}
+        <button className="link-button" disabled={!!wifi.task} onClick={wifi.forget}>
+          Bu telefonu unut
+        </button>
+      </p>
     </div>
   );
 }
