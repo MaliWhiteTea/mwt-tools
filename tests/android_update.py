@@ -94,10 +94,22 @@ def main(key, apk):
     shell(f"appops set {APP} REQUEST_INSTALL_PACKAGES allow")
 
     def expensive(yes):
-        shell(f"svc wifi {'disable' if yes else 'enable'}")
         transport = "CELLULAR" if yes else "WIFI"
         # The line of the default network names it and says what it can do.
         dump = lambda: shell("dumpsys connectivity")  # noqa: E731
+        for attempt in range(4):
+            shell("svc data enable")
+            shell(f"svc wifi {'disable' if yes else 'enable'}")
+            end = time.time() + 45
+            while time.time() < end and not uses(dump(), transport):
+                time.sleep(1)
+            if uses(dump(), transport):
+                break
+            # The emulated mobile network sometimes does not come up by itself.
+            print(f"no {transport} yet, turning the radios off and on")
+            shell("cmd connectivity airplane-mode enable")
+            time.sleep(5)
+            shell("cmd connectivity airplane-mode disable")
         wait(f"the phone uses {transport}", lambda: uses(dump(), transport))
         time.sleep(3)
 

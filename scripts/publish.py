@@ -125,7 +125,8 @@ def artifact(artifacts, name):
     found = [a for a in artifacts if a["name"] == name and not a["expired"]]
     if not found:
         raise Stop(f"GitHub'da {name} paketi yok (süresi dolmuş olabilir). Derlemeyi yeniden çalıştır.")
-    return found[0]
+    # Running failed jobs again leaves the packages of the first try there too.
+    return max(found, key=lambda a: a["created_at"])
 
 
 def unpack(artifacts, name):
