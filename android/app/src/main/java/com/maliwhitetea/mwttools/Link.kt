@@ -11,12 +11,14 @@ import android.provider.OpenableColumns
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
@@ -37,6 +39,9 @@ sealed interface Transfer {
 }
 
 class LinkError(message: String) : Exception(message)
+
+/** The other device took too long. */
+class Unanswered : Exception()
 
 const val LOCKED = "locked"
 
@@ -175,6 +180,15 @@ object Link : Native.Callbacks {
     suspend fun updateProgress() = (call("updateProgress") as Number).toLong()
 
     fun networkChanged() = scope.launch { if (started) runCatching { request("network") } }
+
+    /**
+     * Gives up on a request after a few seconds. The library cannot be
+     * interrupted, so the request itself ends later, in the background.
+     */
+    suspend fun <T> soon(work: suspend () -> T): T {
+        val answer = scope.async { runCatching { work() } }
+        return (withTimeoutOrNull(6_000) { answer.await() } ?: throw Unanswered()).getOrThrow()
+    }
 
     /** "cable", "local", "internet" or "relay" */
     suspend fun ping(id: String) = call("ping", "id" to id) as String

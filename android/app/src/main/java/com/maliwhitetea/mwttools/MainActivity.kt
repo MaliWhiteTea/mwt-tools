@@ -39,9 +39,11 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -50,8 +52,13 @@ import androidx.core.net.toUri
 import androidx.lifecycle.lifecycleScope
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 class MainActivity : ComponentActivity() {
     /** Goes up when the user returns, so that permissions are looked at again. */
@@ -62,6 +69,11 @@ class MainActivity : ComponentActivity() {
     private var inSettings by mutableStateOf(false)
     private var working by mutableStateOf(false)
     private var sendTo: String? = null
+    /** How each computer was reached last. Null: it was not; no entry: not known yet. */
+    private val routes = mutableStateMapOf<String, String?>()
+    /** The computer that a button was pressed for, until that has worked or failed. */
+    private var opening by mutableStateOf<String?>(null)
+    private var openingJob: Job? = null
 
     private val scan = registerForActivityResult(ScanContract()) { it.contents?.let(::pair) }
     private val pick = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
@@ -118,6 +130,8 @@ class MainActivity : ComponentActivity() {
         super.onStop()
         onScreen = false
         Updates.visible = false
+        // Old news by the time the user returns.
+        routes.clear()
         if (!isChangingConfigurations) stopBrowsing()
     }
 
@@ -158,10 +172,58 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun browse(computer: Computer) = act {
-        val signature = Keys.fingerSignature()
-        val challenge = Link.challenge(computer.id)
-        Link.unlock(computer.id, signWithFinger(signature, "${computer.name} dosyalarını aç", challenge))
+    /**
+     * Does something with one computer and leaves the others usable: pressing
+     * a button of another one replaces it. `reach` asks the computer for
+     * something first, so that one that is off is noticed soon.
+     */
+    private fun <T> withComputer(computer: Computer, reach: suspend () -> T, work: suspend (T) -> Unit) {
+        val unreachable = "${computer.name} bilgisayarına şu an ulaşılamıyor. Bilgisayarın açık, MWT Tools'un çalışıyor ve internete ya da aynı ağa bağlı olduğundan emin ol."
+        openingJob?.cancel()
+        opening = null
+        if (computer.id in routes && routes[computer.id] == null) {
+            message = unreachable
+            return
+        }
+        opening = computer.id
+        openingJob = lifecycleScope.launch {
+            val self = coroutineContext[Job]
+            try {
+                val reached = try {
+                    Link.soon(reach)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    routes[computer.id] = null
+                    throw if (e is Unanswered) LinkError(unreachable) else e
+                }
+                work(reached)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: FingerCancelled) {
+            } catch (e: Exception) {
+                message = e.message ?: e.toString()
+            } finally {
+                if (openingJob === self) opening = null
+            }
+        }
+    }
+
+    private fun chooseFiles(computer: Computer) = withComputer(computer, { Link.ping(computer.id) }) {
+        if (!onScreen) return@withComputer
+        sendTo = computer.id
+        pick.launch(arrayOf("*/*"))
+    }
+
+    private fun browse(computer: Computer) = withComputer(computer, { Link.challenge(computer.id) }) { challenge ->
+        val signed = signWithFinger(Keys.fingerSignature(), "${computer.name} dosyalarını aç", challenge)
+        try {
+            Link.unlock(computer.id, signed)
+        } catch (e: CancellationException) {
+            // It may have been unlocked although nobody waits for it any more.
+            Link.lock()
+            throw e
+        }
         Link.browsing = true
         browsing = computer
     }
@@ -200,14 +262,18 @@ class MainActivity : ComponentActivity() {
 
     @Composable
     private fun ComputerCard(computer: Computer) = Panel {
-        var looked by remember { mutableStateOf(false) }
-        var route by remember { mutableStateOf<String?>(null) }
+        val route = routes[computer.id]
+        val free = !working && opening != computer.id
         val cableChanges by Link.cableChanges.collectAsState()
-        LaunchedEffect(computer.id, onScreen, cableChanges) {
+        LaunchedEffect(computer.id, visits, cableChanges) {
             while (onScreen) {
-                route = runCatching { Link.ping(computer.id) }.getOrNull()
-                looked = true
-                delay(if (route != null) 20_000 else 5_000)
+                val found = runCatching { Link.ping(computer.id) }.getOrNull()
+                // An interrupted look says nothing about the computer.
+                ensureActive()
+                if (!onScreen) break
+                routes[computer.id] = found
+                // Look again soon when a button finds out that it is gone.
+                if (found != null) withTimeoutOrNull(20_000) { snapshotFlow { routes[computer.id] }.first { it == null } } else delay(5_000)
             }
         }
         Text(computer.name, style = MaterialTheme.typography.titleLarge)
@@ -217,12 +283,12 @@ class MainActivity : ComponentActivity() {
                 "local" -> "Bağlı · Yerel Ağ"
                 "internet" -> "Bağlı · İnternet"
                 "relay" -> "Bağlı · Sunucu"
-                else -> if (looked) "Şu an ulaşılamıyor" else "Aranıyor…"
+                else -> if (computer.id in routes) "Şu an ulaşılamıyor" else "Aranıyor…"
             },
             color = if (route != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        Button(onClick = { sendTo = computer.id; pick.launch(arrayOf("*/*")) }, Modifier.fillMaxWidth()) { Text("Dosya gönder") }
-        OutlinedButton(onClick = { browse(computer) }, Modifier.fillMaxWidth(), enabled = !working) { Text("Bilgisayarın dosyalarını aç") }
+        Button(onClick = { chooseFiles(computer) }, Modifier.fillMaxWidth(), enabled = free) { Text("Dosya gönder") }
+        OutlinedButton(onClick = { browse(computer) }, Modifier.fillMaxWidth(), enabled = free) { Text("Bilgisayarın dosyalarını aç") }
     }
 
     /** What still keeps the phone from being reachable all the time. */
