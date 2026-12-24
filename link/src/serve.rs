@@ -117,6 +117,11 @@ impl Link {
         Ok(Some(match request {
             Request::Hello { about } => {
                 self.learn(peer.id, &about).await;
+                if self.0.kind == Kind::Phone {
+                    // Android does not say when the hotspot is turned on. A
+                    // new address reaches the computer over this connection.
+                    self.network_changed().await;
+                }
                 Reply::Hello { about: self.about() }
             }
             Request::Challenge => {

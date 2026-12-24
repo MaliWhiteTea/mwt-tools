@@ -16,10 +16,12 @@ use crate::files::{self, From, Incoming, Source};
 use crate::pair::random_hex;
 use crate::proto::{self, Amount, Entry, Reply, Request};
 use crate::serve::{CODE_MOVING, End, blocking, copy_out, pour};
-use crate::{ANSWER_TIMEOUT, ASK_ABOVE, Active, Conn, Event, Link, Route, unexpected};
+use crate::{ANSWER_TIMEOUT, ASK_ABOVE, Active, CODE_BYE, Conn, Event, Link, Route, unexpected};
 
 pub const CANCELLED: &str = "İptal edildi.";
 const COSTS: &str = "Bağlantı mobil veriye geçti. Mobil veri harcamamak için kalan dosyalar aktarılmadı.";
+/// After so many attempts at staying on the shared network, it does not work.
+const STRAYS: usize = 3;
 /// Give up a file after so many broken connections without any progress.
 const TRIES: usize = 3;
 
@@ -106,6 +108,8 @@ struct Job {
     allow_mobile: bool,
     /// The connection that may be used without asking about mobile data.
     cleared: Option<Arc<Conn>>,
+    /// How often it left the network that both devices share.
+    strays: usize,
     _active: Active,
 }
 
@@ -113,7 +117,7 @@ impl Job {
     fn new(link: &Link, id: u64, allow_mobile: bool) -> Self {
         let cancel = Arc::new(AtomicBool::new(false));
         link.0.jobs.lock().unwrap().insert(id, cancel.clone());
-        Job { link: link.clone(), id, cancel, last: None, done_bytes: 0, total_bytes: 0, done_files: 0, total_files: 0, allow_mobile, cleared: None, _active: Active::new(&link.0) }
+        Job { link: link.clone(), id, cancel, last: None, done_bytes: 0, total_bytes: 0, done_files: 0, total_files: 0, allow_mobile, cleared: None, strays: 0, _active: Active::new(&link.0) }
     }
 
     fn check(&self) -> Result<(), String> {
@@ -161,6 +165,8 @@ enum Sent {
     Complete,
     /// Go on through the cable.
     Moved,
+    /// It no longer went through the network that both devices share.
+    Strayed,
     /// The other device knows nothing of this file, so start over.
     Unknown,
 }
@@ -208,8 +214,12 @@ impl Link {
             Reply::Hello { about } => about,
             other => return Err(unexpected(other)),
         };
+        self.learn(conn.conn.remote_id(), &peer).await;
+        let route = self.settle(conn).await;
         let limit = [own, peer].iter().filter(|a| a.metered).map(|a| a.ask_above.unwrap_or(ASK_ABOVE)).min();
-        Ok(limit.is_some_and(|l| bytes > l) && !matches!(self.settle(conn).await, Route::Cable | Route::Local))
+        // Next to each other, using mobile data at all would be a surprise.
+        let limit = limit.map(|l| if self.near(conn.conn.remote_id()) { 0 } else { l });
+        Ok(limit.is_some_and(|l| bytes > l) && !matches!(route, Route::Cable | Route::Local))
     }
 
     /// Ask about mobile data and files with the same name, unless that has
@@ -228,11 +238,18 @@ impl Link {
     /// with, such as after pulling out the cable, it must not silently use up
     /// mobile data.
     async fn connect_for(&self, id: EndpointId, job: &mut Job) -> Result<Arc<Conn>, String> {
-        let mut pulled = false;
+        let (mut pulled, mut again) = (false, false);
         loop {
             let conn = job.or_cancel(self.connect(id)).await?;
             if job.cleared.as_ref().is_some_and(|c| Arc::ptr_eq(c, &conn)) {
                 return Ok(conn);
+            }
+            let route = self.settle(&conn).await;
+            if !again && self.near(id) && !matches!(route, Route::Cable | Route::Local) && conn.streams.load(SeqCst) == 0 {
+                // A new connection tries all addresses at once.
+                again = true;
+                conn.conn.close(VarInt::from_u32(CODE_BYE), b"detour");
+                continue;
             }
             if conn.cable.is_none() && !job.allow_mobile {
                 let left = job.total_bytes.saturating_sub(job.done_bytes);
@@ -247,11 +264,21 @@ impl Link {
                     Err(e) => return Err(e),
                 }
             }
-            // Also without the question: not through the relay if it can be avoided.
-            self.settle(&conn).await;
             job.cleared = Some(conn.clone());
             return Ok(conn);
         }
+    }
+
+    /// A copy left the shared network. Look for a way back, or stop before it
+    /// silently uses up mobile data.
+    fn stray(&self, conn: &Arc<Conn>, job: &mut Job) -> Result<(), String> {
+        job.cleared = None;
+        job.strays += 1;
+        if job.strays == STRAYS && !job.allow_mobile && self.someone_pays(conn.conn.remote_id()) {
+            return Err(COSTS.into());
+        }
+        conn.settled.store(false, SeqCst);
+        Ok(())
     }
 
     /// Send files and folders into the folder `into` of a phone, or into the
@@ -349,6 +376,7 @@ impl Link {
             match result {
                 Ok(Sent::Complete) => return Ok(()),
                 Ok(Sent::Moved) => {}
+                Ok(Sent::Strayed) => self.stray(&conn, job)?,
                 Ok(Sent::Unknown) if retry.again(job) => {
                     resume = None;
                     continue;
@@ -382,6 +410,8 @@ impl Link {
     ) -> Result<Sent, String> {
         let (_in_use, mut send, mut recv) = job.or_cancel(self.open(conn, request)).await?;
         let flag = job.cancel.clone();
+        // What can be read only once cannot change its way, only stop.
+        let guarded = job.strays < STRAYS && (start.is_some() || !job.allow_mobile && self.someone_pays(conn.conn.remote_id()));
         let work = async {
             if let Some(file) = file {
                 if matches!(request, Request::Resume { .. }) {
@@ -409,9 +439,10 @@ impl Link {
             r = work => r,
             _ = cancelled(flag) => Err(CANCELLED.to_string()),
             _ = self.better_than(conn), if start.is_some() => Ok(Sent::Moved),
+            _ = self.strayed(conn), if guarded => if start.is_some() { Ok(Sent::Strayed) } else { Err(COSTS.to_string()) },
         };
         match result {
-            Ok(Sent::Moved) => drop(send.reset(VarInt::from_u32(CODE_MOVING))),
+            Ok(Sent::Moved | Sent::Strayed) => drop(send.reset(VarInt::from_u32(CODE_MOVING))),
             // Tells the other side to throw the half file away.
             Err(_) => drop(send.reset(VarInt::from_u32(1))),
             _ => {}
@@ -555,11 +586,22 @@ impl Link {
         };
         job.done_bytes = before + file.written();
         let flag = job.cancel.clone();
+        let (guarded, strayed) = (job.strays < STRAYS, AtomicBool::new(false));
+        let other_way = async {
+            tokio::select! {
+                _ = self.better_than(conn) => {}
+                _ = self.strayed(conn), if guarded => strayed.store(true, SeqCst),
+            }
+        };
         let (file, end) = tokio::select! {
-            r = pour(&mut recv, file, |n| job.advance(&entry.name, n), self.better_than(conn)) => r?,
+            r = pour(&mut recv, file, |n| job.advance(&entry.name, n), other_way) => r?,
             _ = cancelled(flag) => return Err(CANCELLED.to_string()),
         };
         *half = Some((file, size, mtime));
+        if strayed.into_inner() && matches!(end, End::Moved) {
+            let _ = recv.stop(VarInt::from_u32(CODE_MOVING));
+            self.stray(conn, job)?;
+        }
         match end {
             End::Complete => Ok(true),
             End::Moved => Ok(false),

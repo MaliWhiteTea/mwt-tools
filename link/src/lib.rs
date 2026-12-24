@@ -4,10 +4,11 @@
 //! Devices are recognised by their public key and everything between them is
 //! end-to-end encrypted by iroh. They connect directly on the same network or
 //! across the internet, and through the user's own relay when that fails. A
-//! USB cable goes before all of these.
+//! USB cable goes before all of these, then a network that both share.
 
 mod cable;
 mod files;
+mod near;
 mod pair;
 mod proto;
 mod serve;
@@ -213,16 +214,6 @@ fn relay_config(relay: &Relay) -> Result<(RelayUrl, Arc<RelayConfig>), String> {
     Ok((url, Arc::new(config)))
 }
 
-fn private(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(ip) => ip.is_private() || ip.is_link_local() || ip.is_loopback(),
-        IpAddr::V6(ip) => match ip.to_ipv4_mapped() {
-            Some(ip) => private(ip.into()),
-            None => ip.is_unique_local() || ip.is_unicast_link_local() || ip.is_loopback(),
-        },
-    }
-}
-
 impl Link {
     pub async fn start(config: Config, host: impl Host) -> Result<Link, String> {
         let store = Store::open(config.store)?;
@@ -239,6 +230,7 @@ impl Link {
                 .secret_key(SecretKey::from_bytes(&config.secret_key))
                 .alpns(alpns.clone())
                 .relay_mode(RelayMode::Custom(relays.clone()))
+                .path_selector(Arc::new(near::NearFirst))
         };
         let fixed = builder()
             .bind_addr((Ipv4Addr::UNSPECIFIED, config.port))
@@ -706,28 +698,21 @@ impl Link {
             return Route::Cable;
         }
         let paths = conn.conn.paths();
-        let Some(ip) = paths.iter().find(|p| p.is_selected()).and_then(|p| match p.remote_addr() {
-            TransportAddr::Ip(a) => Some(a.ip()),
-            _ => None,
-        }) else {
-            return Route::Relay;
-        };
-        // Hotspots often give out public IPv6 addresses, all with one prefix.
-        let shared = |ip: Ipv6Addr| {
-            self.own_addrs().iter().any(|own| matches!(own.ip(), IpAddr::V6(own) if own.segments()[..4] == ip.segments()[..4]))
-        };
-        let local = private(ip) || matches!(ip, IpAddr::V6(ip) if shared(ip));
-        if local { Route::Local } else { Route::Internet }
+        let selected = paths.iter().find(|p| p.is_selected());
+        selected.map_or(Route::Relay, |p| near::route_of(p.remote_addr(), p.local_addr()))
     }
 
-    /// A connection starts through the relay and moves to a direct path a
-    /// moment later. Wait for that before sending files, so that they do not
-    /// use up internet data when the devices are next to each other.
+    /// A connection starts anywhere and moves to a better path a moment later.
+    /// Wait for that before sending files, so that they do not use up internet
+    /// data when the devices are next to each other.
     async fn settle(&self, conn: &Conn) -> Route {
         let tries = if conn.settled.swap(true, SeqCst) { 1 } else { 25 };
         for i in 0..tries {
-            if self.route(conn) != Route::Relay {
-                break;
+            let near = self.near(conn.conn.remote_id());
+            match self.route(conn) {
+                Route::Cable | Route::Local => break,
+                Route::Internet if !near => break,
+                _ => {}
             }
             if i + 1 < tries {
                 tokio::time::sleep(Duration::from_millis(200)).await;

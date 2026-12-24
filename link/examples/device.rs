@@ -3,7 +3,8 @@
 //!     device pc <folder>              prints a pairing code and waits
 //!     device phone <folder> <code>    pairs, then copies a test file both ways
 //!
-//! Only files inside <folder> are touched.
+//! Only files inside <folder> are touched. With MWT_METERED=1, the device says
+//! that it is on mobile data, and copies do not use that without asking.
 
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
@@ -13,7 +14,9 @@ use mwt_link::*;
 use ring::rand::SystemRandom;
 use ring::signature::{ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair, KeyPair};
 
-const OPTIONS: Options = Options { on_conflict: OnConflict::KeepBoth, allow_mobile: true };
+fn metered() -> bool {
+    std::env::var("MWT_METERED").is_ok_and(|v| v == "1")
+}
 
 struct Screenless(PathBuf);
 
@@ -24,7 +27,7 @@ impl Host for Screenless {
         }
     }
     fn metered(&self) -> bool {
-        false
+        metered()
     }
     fn places(&self) -> Vec<Place> {
         vec![Place { name: "Deneme".into(), path: slashed(&self.0).unwrap() }]
@@ -78,16 +81,17 @@ async fn main() -> Result<(), String> {
     link.unlock(pc, &sign(&challenge)).await?;
     println!("unlocked; relay: {:?}", link.relay_state());
 
+    let options = Options { on_conflict: OnConflict::KeepBoth, allow_mobile: !metered() };
     let file = dir.join("deneme.bin");
     std::fs::write(&file, vec![7u8; 60_000_000]).map_err(|e| e.to_string())?;
     let (sources, errors) = expand(&[slashed(&file).unwrap()]);
     let at = Instant::now();
-    println!("{:?}", link.send(pc, 1, sources, errors, None, OPTIONS).await?);
+    println!("{:?}", link.send(pc, 1, sources, errors, None, options).await?);
     println!("sent 60 MB in {:?}", at.elapsed());
     let root = link.places(pc).await?[0].path.clone();
     let inbox = link.list(pc, &format!("{root}/inbox")).await?;
     let at = Instant::now();
-    println!("{:?}", link.fetch(pc, 2, inbox, &dir, OPTIONS).await?);
+    println!("{:?}", link.fetch(pc, 2, inbox, &dir, options).await?);
     println!("fetched in {:?}", at.elapsed());
     link.stop().await;
     Ok(())

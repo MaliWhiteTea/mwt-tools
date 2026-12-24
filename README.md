@@ -203,7 +203,7 @@ Cihazlar farklı ağlardayken birbirini bir ara sunucuyla bulur. Kendi Ubuntu su
 
 nginx, certbot ve ufw kurulu olmalıdır; betik var olan sitelere dokunmaz. Bitince adresi ve erişim anahtarını **Cihazlarım › Ayarlar › Ara sunucu** bölümüne yaz. Telefon ayarı bilgisayardan, sonradan eşlediğin yeni bir bilgisayar da telefondan kendisi alır.
 
-Kabloyla, aynı ağda ya da hotspot'tayken dosyalar doğrudan gider, ara sunucudan geçmez ve internet harcamaz.
+Kabloyla, aynı ağda ya da hotspot'tayken dosyalar doğrudan gider, ara sunucudan geçmez ve internet harcamaz. Ortak ağ yavaşlasa da başka yola geçilmez. Tamamen koparsa ve cihazlardan biri mobil verideyse aktarım durur ya da önce sorar.
 
 Ara sunucu dosyaların içeriğini göremez. Bağlanan cihazların IP adreslerini, bağlantı zamanını ve aktarılan veri miktarını görebilir.
 
