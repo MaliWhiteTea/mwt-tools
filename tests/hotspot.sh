@@ -8,7 +8,9 @@
 set -euo pipefail
 device=$(realpath "$1")
 if [ -z "${MWT_INSIDE:-}" ]; then
-  MWT_INSIDE=1 exec unshare --user --map-root-user --net --mount --pid --fork --kill-child "$0" "$device"
+  user=(--user --map-root-user)
+  [ "$EUID" = 0 ] && user=()
+  MWT_INSIDE=1 exec unshare "${user[@]}" --net --mount --pid --fork --kill-child "$0" "$device"
 fi
 
 work=$(mktemp -d)
