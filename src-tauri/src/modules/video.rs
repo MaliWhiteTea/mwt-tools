@@ -1,6 +1,8 @@
 //! Video category: probe a file and export it with a new speed / audio setting.
 
+use std::ffi::OsString;
 use std::io::{BufRead, BufReader};
+use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
 use std::sync::{Arc, Mutex};
 
@@ -107,19 +109,19 @@ fn atempo_chain(speed: f64) -> String {
     parts.join(",")
 }
 
-pub fn build_args(o: &ExportOptions, speed: f64) -> Vec<String> {
-    let mut a: Vec<String> = vec![
+fn build_args(o: &ExportOptions, speed: f64, output: &Path) -> Vec<OsString> {
+    let mut a: Vec<OsString> = vec![
         "-y".into(),
         "-hide_banner".into(),
         "-nostats".into(),
         "-progress".into(),
         "pipe:1".into(),
         "-i".into(),
-        o.input.clone(),
+        o.input.clone().into(),
         "-map".into(),
         "0:v:0".into(),
         "-filter:v".into(),
-        format!("setpts=PTS/{speed:.6}"),
+        format!("setpts=PTS/{speed:.6}").into(),
         "-c:v".into(),
         "libx264".into(),
         "-preset".into(),
@@ -136,14 +138,14 @@ pub fn build_args(o: &ExportOptions, speed: f64) -> Vec<String> {
             "-map".into(),
             "0:a:0".into(),
             "-filter:a".into(),
-            atempo_chain(speed),
+            atempo_chain(speed).into(),
             "-c:a".into(),
             "aac".into(),
             "-b:a".into(),
             "192k".into(),
         ]);
     }
-    a.extend(["-movflags".into(), "+faststart".into(), o.output.clone()]);
+    a.extend(["-movflags".into(), "+faststart".into(), output.into()]);
     a
 }
 
@@ -163,70 +165,89 @@ pub async fn export_video(
     }
     let speed = sanitize_speed(options.speed)?;
     let ffmpeg = find_tool("ffmpeg").ok_or("FFmpeg bulunamadı. Lütfen FFmpeg kurun.")?;
-    let child_slot = state.child.clone();
-    let cancelled = state.cancelled.clone();
+    let (child, cancelled) = (state.child.clone(), state.cancelled.clone());
     *cancelled.lock().unwrap() = false;
-
     tauri::async_runtime::spawn_blocking(move || {
-        let mut child = command(&ffmpeg)
-            .args(build_args(&options, speed))
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| format!("FFmpeg başlatılamadı: {e}"))?;
-
-        let stdout = child.stdout.take().unwrap();
-        let stderr = child.stderr.take().unwrap();
-        *child_slot.lock().unwrap() = Some(child);
-
-        // Collect stderr in the background so the pipe never fills up.
-        let err_handle = std::thread::spawn(move || {
-            let mut lines: Vec<String> = Vec::new();
-            for line in BufReader::new(stderr).lines().map_while(Result::ok) {
-                lines.push(line);
-                if lines.len() > 30 {
-                    lines.remove(0);
-                }
-            }
-            lines.join("\n")
-        });
-
-        let out_duration = options
-            .duration
-            .map(|d| d / speed);
-        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-            if let Some(v) = line.strip_prefix("out_time_us=") {
-                if let Ok(us) = v.trim().parse::<f64>() {
-                    let seconds = us / 1_000_000.0;
-                    let ratio = out_duration
-                        .filter(|d| *d > 0.0)
-                        .map(|d| (seconds / d).clamp(0.0, 1.0));
-                    let _ = app.emit("video-export-progress", Progress { ratio, seconds });
-                }
-            }
-        }
-
-        let status = child_slot
-            .lock()
-            .unwrap()
-            .take()
-            .map(|mut c| c.wait())
-            .transpose()
-            .map_err(|e| e.to_string())?;
-        let stderr_tail = err_handle.join().unwrap_or_default();
-
-        if *cancelled.lock().unwrap() {
-            let _ = std::fs::remove_file(&options.output);
-            return Err("İptal edildi.".into());
-        }
-        match status {
-            Some(s) if s.success() => Ok(options.output),
-            _ => Err(format!("FFmpeg hata verdi:\n{stderr_tail}")),
-        }
+        let emit = |p| drop(app.emit("video-export-progress", p));
+        export(&ffmpeg, &options, speed, &child, &cancelled, &emit)?;
+        Ok(options.output)
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+/// "a/tatil.mp4" -> "a/tatil.part.mp4", or another free name. FFmpeg needs the
+/// ending, and a name that can be seen is easy to delete if the app is killed.
+fn part_name(output: &Path) -> PathBuf {
+    let ext = output.extension().map_or("mp4".into(), |e| e.to_string_lossy());
+    let part = |n: u32| output.with_extension(if n == 1 { format!("part.{ext}") } else { format!("part{n}.{ext}") });
+    (1..).map(part).find(|p| !p.exists()).expect("endless")
+}
+
+/// The video gets its real name only once it is complete. Until then, a file
+/// that is already there stays as it is.
+fn export(
+    ffmpeg: &PathBuf,
+    options: &ExportOptions,
+    speed: f64,
+    slot: &Mutex<Option<Child>>,
+    cancelled: &Mutex<bool>,
+    emit: &dyn Fn(Progress),
+) -> Result<(), String> {
+    let part = part_name(Path::new(&options.output));
+    let result = run(ffmpeg, build_args(options, speed, &part), options.duration.map(|d| d / speed), slot, emit).and_then(|()| {
+        if *cancelled.lock().unwrap() {
+            return Err(String::new());
+        }
+        std::fs::rename(&part, &options.output).map_err(|e| format!("Video kaydedilemedi: {e}"))
+    });
+    if result.is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
+    if *cancelled.lock().unwrap() && result.is_err() { Err("İptal edildi.".into()) } else { result }
+}
+
+/// `duration` is that of the result, in seconds.
+fn run(
+    ffmpeg: &PathBuf,
+    args: Vec<OsString>,
+    duration: Option<f64>,
+    slot: &Mutex<Option<Child>>,
+    emit: &dyn Fn(Progress),
+) -> Result<(), String> {
+    let mut child = command(ffmpeg)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("FFmpeg başlatılamadı: {e}"))?;
+    let stdout = child.stdout.take().unwrap();
+    let stderr = child.stderr.take().unwrap();
+    *slot.lock().unwrap() = Some(child);
+
+    // Collect stderr in the background so the pipe never fills up.
+    let errors = std::thread::spawn(move || {
+        let mut lines: Vec<String> = Vec::new();
+        for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+            lines.push(line);
+            if lines.len() > 30 {
+                lines.remove(0);
+            }
+        }
+        lines.join("\n")
+    });
+    for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+        if let Some(us) = line.strip_prefix("out_time_us=").and_then(|v| v.trim().parse::<f64>().ok()) {
+            let seconds = us / 1_000_000.0;
+            let ratio = duration.filter(|d| *d > 0.0).map(|d| (seconds / d).clamp(0.0, 1.0));
+            emit(Progress { ratio, seconds });
+        }
+    }
+
+    let status = slot.lock().unwrap().take().map(|mut c| c.wait()).transpose().map_err(|e| e.to_string())?;
+    let errors = errors.join().unwrap_or_default();
+    if status.is_some_and(|s| s.success()) { Ok(()) } else { Err(format!("FFmpeg hata verdi:\n{errors}")) }
 }
 
 #[tauri::command]
@@ -285,7 +306,7 @@ mod ffmpeg_tests {
                 duration: Some(4.0),
                 has_audio: true,
             };
-            let status = command(&ffmpeg).args(build_args(&opts, speed)).output().unwrap();
+            let status = command(&ffmpeg).args(build_args(&opts, speed, &output)).output().unwrap();
             assert!(status.status.success(), "{}", String::from_utf8_lossy(&status.stderr));
             let info = probe(&opts.output).unwrap();
             let expected = 4.0 / speed;
@@ -293,6 +314,52 @@ mod ffmpeg_tests {
             assert!((got - expected).abs() < 0.3, "speed {speed}: got {got}, want {expected}");
             assert_eq!(info.has_audio, !mute);
         }
+    }
+
+    /// Neither cancelling nor an error may touch what is already there.
+    #[test]
+    fn a_failed_export_leaves_everything_as_it_was() {
+        let Some(ffmpeg) = find_tool("ffmpeg") else { return };
+        let dir = std::env::temp_dir().join(format!("mwt-tools-test-fail-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (input, output) = (dir.join("in.mp4"), dir.join("çıktı.mp4"));
+        let made = command(&ffmpeg)
+            .args(["-y", "-v", "error", "-f", "lavfi", "-i", "testsrc=size=640x480:rate=30:duration=20", "-c:v", "libx264", "-preset", "ultrafast"])
+            .arg(&input)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        std::fs::write(&output, "eski").unwrap();
+        let options = |input: &Path| ExportOptions {
+            input: input.to_string_lossy().into(),
+            output: output.to_string_lossy().into(),
+            speed: 0.05,
+            mute: true,
+            duration: Some(20.0),
+            has_audio: false,
+        };
+        let names = || std::fs::read_dir(&dir).unwrap().count();
+        let (slot, cancelled) = (Mutex::new(None::<Child>), Mutex::new(false));
+        // Cancelled once the new file is really being written.
+        let stop = |_: Progress| {
+            if names() == 3 {
+                *cancelled.lock().unwrap() = true;
+                if let Some(c) = slot.lock().unwrap().as_mut() {
+                    let _ = c.kill();
+                }
+            }
+        };
+        assert_eq!(export(&ffmpeg, &options(&input), 0.05, &slot, &cancelled, &stop), Err("İptal edildi.".into()));
+        assert_eq!((std::fs::read_to_string(&output).unwrap().as_str(), names()), ("eski", 2));
+
+        *cancelled.lock().unwrap() = false;
+        assert!(export(&ffmpeg, &options(&dir.join("yok.mp4")), 1.0, &slot, &cancelled, &|_| ()).unwrap_err().contains("FFmpeg"));
+        assert_eq!((std::fs::read_to_string(&output).unwrap().as_str(), names()), ("eski", 2));
+
+        export(&ffmpeg, &options(&input), 20.0, &slot, &cancelled, &|_| ()).unwrap();
+        assert!(probe(output.to_str().unwrap()).unwrap().duration.is_some());
+        assert_eq!(names(), 2);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// 100x on a 60 s clip must give a ~0.6 s file with audio.
@@ -319,7 +386,7 @@ mod ffmpeg_tests {
             duration: Some(60.0),
             has_audio: true,
         };
-        let out = command(&ffmpeg).args(build_args(&opts, 100.0)).output().unwrap();
+        let out = command(&ffmpeg).args(build_args(&opts, 100.0, &output)).output().unwrap();
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         let info = probe(&opts.output).unwrap();
         let got = info.duration.unwrap();
