@@ -246,6 +246,7 @@ mwt-tools/
 │       ├── devices/             Cihazlarım kategorisi (Linux ve Windows)
 │       ├── phone/               Cihazlarım'ın Kabloyla sekmesi
 │       │   ├── PhoneTool.tsx    Ekran
+│       │   ├── TransferView.tsx İki panelli görünüm (Cihazlarım da kullanır)
 │       │   ├── FilePane.tsx     Dosya paneli
 │       │   ├── Dialogs.tsx      Silme, adlandırma ve çakışma pencereleri
 │       │   └── api.ts           Backend çağrıları

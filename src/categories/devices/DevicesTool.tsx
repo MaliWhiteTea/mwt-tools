@@ -1,13 +1,11 @@
 import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
-import { BackIcon } from "../../components/Icons";
 import { shownPath } from "../../platform";
-import { Entry, localList, localPlaces, photoBytes, Place } from "../phone/api";
-import { ConflictDialog, DeleteDialog, Modal, NameDialog } from "../phone/Dialogs";
-import { FilePane } from "../phone/FilePane";
-import { formatSize, photoType, stamp } from "../phone/format";
+import { localList, localPlaces, Place } from "../phone/api";
+import { ConflictDialog, Modal } from "../phone/Dialogs";
+import { formatSize } from "../phone/format";
 import { PhoneTool } from "../phone/PhoneTool";
-import { PhotoPreview } from "../phone/PhotoPreview";
-import { Pane, usePane } from "../phone/usePane";
+import { Shown, TransferView } from "../phone/TransferView";
+import { usePane } from "../phone/usePane";
 import {
   cancelJob,
   closeJob,
@@ -111,10 +109,10 @@ export function DevicesTool() {
       <div className="device-body">
         {cable ? (
           <PhoneTool />
+        ) : device ? (
+          <Browser key={device.id} device={device} />
         ) : (
-          <div className="phone-tool">
-            {device ? <Browser key={device.id} device={device} /> : <Welcome onPair={() => setDialog("pair")} onCable={() => choose(CABLE)} />}
-          </div>
+          <Welcome onPair={() => setDialog("pair")} onCable={() => choose(CABLE)} />
         )}
       </div>
       {dialog === "pair" && <PairDialog onClose={() => setDialog(null)} />}
@@ -127,25 +125,27 @@ export function DevicesTool() {
 
 function Welcome({ onPair, onCable }: { onPair: () => void; onCable: () => void }) {
   return (
-    <div className="panel devices-welcome">
-      <h2>Telefonunu bir kez eşle</h2>
-      <p>Sonra iki cihaz aynı ağda, telefonun hotspot'unda ya da internet üzerinden birbirini kendisi bulur.</p>
-      <ol>
-        <li>Telefona MWT Tools uygulamasını kur ve aç.</li>
-        <li>
-          Burada <strong>Eşleme kodu göster</strong>'e bas.
-        </li>
-        <li>Telefonda kodu okut ve parmak izini göster.</li>
-      </ol>
-      <p className="muted">
-        Dosyalar uçtan uca şifreli gider. Eşledikten sonra uygulama bilgisayar açılınca kendiliğinden başlar ve pencereyi
-        kapatsan da çalışmaya devam eder.
-      </p>
-      <div className="modal-actions">
-        <button onClick={onCable}>Uygulamasız, kabloyla kullan</button>
-        <button className="primary" onClick={onPair}>
-          Eşleme kodu göster
-        </button>
+    <div className="phone-tool">
+      <div className="panel devices-welcome">
+        <h2>Telefonunu bir kez eşle</h2>
+        <p>Sonra iki cihaz aynı ağda, telefonun hotspot'unda ya da internet üzerinden birbirini kendisi bulur.</p>
+        <ol>
+          <li>Telefona MWT Tools uygulamasını kur ve aç.</li>
+          <li>
+            Burada <strong>Eşleme kodu göster</strong>'e bas.
+          </li>
+          <li>Telefonda kodu okut ve parmak izini göster.</li>
+        </ol>
+        <p className="muted">
+          Dosyalar uçtan uca şifreli gider. Eşledikten sonra uygulama bilgisayar açılınca kendiliğinden başlar ve pencereyi
+          kapatsan da çalışmaya devam eder.
+        </p>
+        <div className="modal-actions">
+          <button onClick={onCable}>Uygulamasız, kabloyla kullan</button>
+          <button className="primary" onClick={onPair}>
+            Eşleme kodu göster
+          </button>
+        </div>
       </div>
     </div>
   );
@@ -156,7 +156,6 @@ function Browser({ device }: { device: PairedDevice }) {
   const [reach, setReach] = useState<Reach>({ id: device.id, state: "searching" });
   const [route, setRoute] = useState<Route | null>(null);
   const [attempt, setAttempt] = useState(0);
-  const [dialog, setDialog] = useState<"delete" | "rename" | "mkdir" | null>(null);
   const job = useJob();
   const running = job.kind === "running";
 
@@ -209,95 +208,52 @@ function Browser({ device }: { device: PairedDevice }) {
   const pc = usePane(localList, pcPlaces);
   const phone = usePane(list, places);
 
-  const ended = job.kind === "done" || job.kind === "error";
-  useEffect(() => {
-    if (!ended) return;
-    pc.refresh();
-    phone.refresh();
-  }, [ended]);
-
-  const phoneReady = !!phone.path && !phone.error;
-  const one = phone.selection.length === 1 ? phone.selection[0] : null;
-
-  function remove(folder: string | null) {
-    const backup = folder && `${folder.replace(/\\/g, "/").replace(/\/$/, "")}/telefon-yedek-${stamp()}`;
-    setDialog(null);
-    startJob({ to: "trash", id: device.id, items: phone.selection, backup });
-  }
-
   return (
-    <>
-      <div className="panes">
-        <FilePane title="Bilgisayar" pane={pc} locked={running} footer={<Preview pane={pc} load={(e) => photoBytes(null, e)} />} />
-        <div className="copy-buttons">
-          <button
-            className="primary"
-            disabled={running || !pc.selection.length || !phoneReady}
-            onClick={() => startJob({ to: "phone", id: device.id, paths: pc.selection.map((e) => e.path), into: phone.path! })}
-            title="Seçilenleri telefonda açık klasöre kopyala"
-          >
-            <span className="flip"><BackIcon /></span>
-            Telefona
-          </button>
-          <button
-            className="primary"
-            disabled={running || !phone.selection.length || !pc.path || !!pc.error}
-            onClick={() => startJob({ to: "pc", id: device.id, items: phone.selection, dest: pc.path! })}
-            title="Seçilenleri bilgisayara kopyala"
-          >
-            <BackIcon />
-            Bilgisayara
-          </button>
-        </div>
-        <FilePane
-          title={device.name}
-          pane={phone}
-          locked={running}
-          footer={<Preview pane={phone} load={(e) => devicesPhoto(device.id, e)} />}
-          tools={
-            <>
-              <button disabled={running || !phoneReady} onClick={() => setDialog("mkdir")}>
-                Yeni klasör
-              </button>
-              <button disabled={running || !one} onClick={() => setDialog("rename")}>
-                Adlandır
-              </button>
-              <button className="danger" disabled={running || !phone.selection.length} onClick={() => setDialog("delete")}>
-                Sil
-              </button>
-            </>
-          }
-          empty={
-            places.length ? undefined : (
-              <div className="no-phone">
-                {reach.state === "searching" && <h2>Telefon aranıyor…</h2>}
-                {reach.state === "away" && (
-                  <>
-                    <h2>{device.name} şu an uzakta</h2>
-                    <p>{reach.error}</p>
-                    <p className="muted">Ulaşılınca burası kendiliğinden açılır. USB hata ayıklama açıksa kabloyu takman da yeter.</p>
-                  </>
-                )}
-                {reach.state === "here" && (
-                  <>
-                    <h2>Telefonda izin gerekiyor</h2>
-                    <p>
-                      Telefonda MWT Tools'u aç ve <strong>Tüm dosyalara erişim</strong> iznini ver.
-                    </p>
-                    <button onClick={() => { setReach({ id: device.id, state: "searching" }); setAttempt(attempt + 1); }}>Yeniden dene</button>
-                  </>
-                )}
-              </div>
-            )
-          }
-        />
-      </div>
+    <TransferView
+      title={device.name}
+      pc={pc}
+      phone={phone}
+      running={running}
+      job={shown(job)}
+      onCloseJob={closeJob}
+      loadPhoto={(e) => devicesPhoto(device.id, e)}
+      onCopy={(direction) =>
+        direction === "toPhone"
+          ? startJob({ id: device.id, to: "phone", paths: pc.selection.map((e) => e.path), into: phone.path! })
+          : startJob({ id: device.id, to: "pc", items: phone.selection, dest: pc.path! })
+      }
+      onRename={(path, name) => devicesRename(device.id, path, name)}
+      onMkdir={(parent, name) => devicesMkdir(device.id, parent, name)}
+      onDelete={(items, backup) => startJob({ id: device.id, to: "trash", items, backup })}
+      empty={
+        places.length ? undefined : (
+          <div className="no-phone">
+            {reach.state === "searching" && <h2>Telefon aranıyor…</h2>}
+            {reach.state === "away" && (
+              <>
+                <h2>{device.name} şu an uzakta</h2>
+                <p>{reach.error}</p>
+                <p className="muted">Ulaşılınca burası kendiliğinden açılır. USB hata ayıklama açıksa kabloyu takman da yeter.</p>
+              </>
+            )}
+            {reach.state === "here" && (
+              <>
+                <h2>Telefonda izin gerekiyor</h2>
+                <p>
+                  Telefonda MWT Tools'u aç ve <strong>Tüm dosyalara erişim</strong> iznini ver.
+                </p>
+                <button onClick={() => { setReach({ id: device.id, state: "searching" }); setAttempt(attempt + 1); }}>Yeniden dene</button>
+              </>
+            )}
+          </div>
+        )
+      }
+    >
       {here && route && (
         <p className="muted route" title="Kablo ve Yerel Ağ internet harcamaz.">
           Bağlı · {ROUTES[route]}
         </p>
       )}
-      <JobBar job={job} />
       {job.kind === "ask" && (
         <Modal title="Mobil veri kullanılsın mı?" onClose={closeJob}>
           <p>
@@ -320,90 +276,20 @@ function Browser({ device }: { device: PairedDevice }) {
           onClose={closeJob}
         />
       )}
-      {dialog === "delete" && phone.selection.length > 0 && (
-        <DeleteDialog
-          entries={phone.selection}
-          defaultFolder={shownPath(`${pcPlaces[0]?.path ?? ""}/Telefon Yedekleri`)}
-          onDelete={remove}
-          onClose={() => setDialog(null)}
-        />
-      )}
-      {dialog === "rename" && one && (
-        <NameDialog
-          title="Yeniden adlandır"
-          initial={one.name}
-          action="Kaydet"
-          onSubmit={async (name) => {
-            await devicesRename(device.id, one.path, name);
-            phone.refresh();
-          }}
-          onClose={() => setDialog(null)}
-        />
-      )}
-      {dialog === "mkdir" && phone.path && (
-        <NameDialog
-          title="Yeni klasör"
-          initial="Yeni klasör"
-          action="Oluştur"
-          onSubmit={async (name) => {
-            await devicesMkdir(device.id, phone.path!, name);
-            phone.refresh();
-          }}
-          onClose={() => setDialog(null)}
-        />
-      )}
-    </>
+    </TransferView>
   );
 }
 
-function Preview({ pane, load }: { pane: Pane; load: (entry: Entry) => Promise<ArrayBuffer> }) {
-  const [entry, ...more] = pane.selection;
-  if (!entry || more.length || entry.isDir || !photoType(entry.name)) return null;
-  return <PhotoPreview key={entry.path} entry={entry} load={load} />;
-}
-
-function JobBar({ job }: { job: Job }) {
-  if (job.kind === "running") {
-    const p = job.progress;
-    const ratio = p && p.totalBytes > 0 ? Math.min(1, p.doneBytes / p.totalBytes) : null;
-    return (
-      <div className="panel job-bar" role="status">
-        <div className="progress">
-          <div className={`bar ${ratio == null ? "indeterminate" : ""}`} style={ratio != null ? { width: `${ratio * 100}%` } : undefined} />
-        </div>
-        <div className="job-line">
-          <span>
-            {job.work.to === "phone" ? "Telefona kopyalanıyor" : job.work.to === "pc" ? "Bilgisayara kopyalanıyor" : job.work.backup ? "Yedekleniyor ve siliniyor" : "Siliniyor"}
-            {ratio != null ? ` %${Math.floor(ratio * 100)}` : "…"}
-          </span>
-          {p && (
-            <span className="muted job-file">
-              {Math.min(p.doneFiles + 1, p.totalFiles)}/{p.totalFiles} · {formatSize(p.doneBytes)} / {formatSize(p.totalBytes)} · {p.file}
-            </span>
-          )}
-          <span className="spacer" />
-          <button onClick={cancelJob}>İptal</button>
-        </div>
-      </div>
-    );
-  }
-  if (job.kind !== "done" && job.kind !== "error") return null;
-  const errors = job.kind === "done" ? job.errors : [];
-  return (
-    <div className="panel job-bar" role="status">
-      <div className="job-line">
-        <span className={job.kind === "error" ? "error" : "success"}>{job.message}</span>
-        <span className="spacer" />
-        <button onClick={closeJob}>Kapat</button>
-      </div>
-      {errors.length > 0 && (
-        <div className="job-errors error">
-          {errors.length} dosya kopyalanamadı:{"\n"}
-          {errors.slice(0, 50).join("\n")}
-        </div>
-      )}
-    </div>
-  );
+function shown(job: Job): Shown {
+  if (job.kind === "ask" || job.kind === "conflict") return { kind: "idle" };
+  if (job.kind !== "running") return job;
+  const { work, progress } = job;
+  const label =
+    work.to === "phone" ? "Telefona kopyalanıyor"
+    : work.to === "pc" ? "Bilgisayara kopyalanıyor"
+    : work.backup ? "Yedekleniyor ve siliniyor"
+    : "Siliniyor";
+  return { kind: "running", label, progress, onCancel: cancelJob };
 }
 
 function PairDialog({ onClose }: { onClose: () => void }) {
