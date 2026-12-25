@@ -1,5 +1,6 @@
-import { invoke } from "@tauri-apps/api/core";
+import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { listen, UnlistenFn } from "@tauri-apps/api/event";
+import { platform } from "../../platform";
 
 /** Lowest speed the backend accepts. There is no practical upper limit. */
 export const MIN_SPEED = 0.01;
@@ -30,6 +31,10 @@ export interface ExportProgress {
 }
 
 export const ffmpegStatus = () => invoke<FfmpegStatus>("ffmpeg_status");
+
+/** Address the player loads the video from. See preview.rs for why Linux is different. */
+export const previewUrl = async (path: string) =>
+  platform === "linux" ? invoke<string>("preview_url", { path }) : convertFileSrc(path);
 
 export const probeVideo = (path: string) => invoke<VideoInfo>("probe_video", { path });
 

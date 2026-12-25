@@ -278,12 +278,13 @@ mwt-tools/
             │   ├── plan.rs      Kopyalamadan önce aynı adlı dosyalara karar verme
             │   ├── copy.rs      Kopyalama, yedekli silme
             │   └── wifi.rs      Kablosuz bağlanma ve kapatma
+            ├── preview.rs       Linux'ta videoyu önizlemeye verme
             └── video.rs         Video bilgisi okuma ve dışa aktarma
 ```
 
 ### Nasıl çalışıyor?
 
-- **Önizleme** tarayıcının kendi video oynatıcısıyla yapılır. Hız ve ses ayarı oynatıcıya anında uygulanır.
+- **Önizleme** tarayıcının kendi video oynatıcısıyla yapılır. Hız ve ses ayarı oynatıcıya anında uygulanır. Linux'ta video oynatıcıya yalnızca bu bilgisayardan erişilen küçük bir sunucuyla verilir, çünkü Tauri'nin kendi yolu ileri sarınca videoyu yarıda keser.
 - **Kaydetme** işini FFmpeg yapar. Görüntü `setpts` filtresiyle, ses `atempo` filtresiyle hızlandırılır. `atempo` en iyi 0.5 ile 2 arasında çalıştığı için yüksek hızlarda filtre zincirlenir (4x için `atempo=2,atempo=2`, 100x için altı tane `atempo=2` ve bir `atempo=1.5625`). Hız sınırı yoktur, sadece 0.01x altına inilemez.
 - **Kırpma** kareye kadar kesindir, çünkü video zaten yeniden kodlanır. Ekran kayıtlarında görüntü durağanken dosyada kare bulunmaz; kesim böyle bir ana denk gelirse o anda ekranda olan görüntü kullanılır.
 - Tarayıcının oynatıcısı en fazla 16x oynatabildiği için daha yüksek hızlarda önizleme 16x'te kalır ve bunu belirten bir not çıkar. Kaydedilen dosya ise seçtiğin hızda olur. Çıktı H.264 + AAC MP4'tür.

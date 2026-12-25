@@ -1,4 +1,3 @@
-import { convertFileSrc } from "@tauri-apps/api/core";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { useEffect, useRef, useState } from "react";
 import { MuteIcon, VolumeIcon } from "../../components/Icons";
@@ -14,6 +13,7 @@ import {
   onExportProgress,
   PREVIEW_MAX,
   PREVIEW_MIN,
+  previewUrl,
   SLIDER_MAX,
   SLIDER_MIN,
   probeVideo,
@@ -58,6 +58,7 @@ type ExportState =
 export function VideoTool() {
   const [ffmpeg, setFfmpeg] = useState<FfmpegStatus | null>(null);
   const [path, setPath] = useState<string | null>(null);
+  const [src, setSrc] = useState<string | undefined>();
   const [info, setInfo] = useState<VideoInfo | null>(null);
   const [probeError, setProbeError] = useState<string | null>(null);
   const [previewError, setPreviewError] = useState(false);
@@ -92,11 +93,11 @@ export function VideoTool() {
     if (!v) return;
     v.playbackRate = previewRate(speed);
     v.preservesPitch = true;
-  }, [speed, path]);
+  }, [speed, src]);
 
   useEffect(() => {
     if (videoRef.current) videoRef.current.muted = muted;
-  }, [muted, path]);
+  }, [muted, src]);
 
   // Playing shows only the chosen part, just like the saved file.
   useEffect(() => {
@@ -123,7 +124,7 @@ export function VideoTool() {
       v.removeEventListener("play", onPlay);
       cancelAnimationFrame(frame);
     };
-  }, [part, path, previewError]);
+  }, [part, src, previewError]);
 
   function seek(sec: number) {
     const v = videoRef.current;
@@ -141,12 +142,14 @@ export function VideoTool() {
       filters: [{ name: "Video", extensions: VIDEO_EXTENSIONS }],
     });
     if (typeof selected !== "string") return;
+    const url = await previewUrl(selected).catch(() => null);
     setPath(selected);
+    setSrc(url ?? undefined);
     setInfo(null);
     setPart(WHOLE);
     nextSeek.current = null;
     setProbeError(null);
-    setPreviewError(false);
+    setPreviewError(url == null);
     setExp({ kind: "idle" });
     try {
       setInfo(await probeVideo(selected));
@@ -241,9 +244,9 @@ export function VideoTool() {
                 </div>
               ) : (
                 <video
-                  key={path}
+                  key={src}
                   ref={videoRef}
-                  src={convertFileSrc(path)}
+                  src={src}
                   controls
                   onLoadedMetadata={(e) => {
                     e.currentTarget.playbackRate = previewRate(speed);
