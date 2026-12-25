@@ -13,7 +13,8 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use tauri::State;
 
-use super::{Busy, PhoneState, blocking};
+use super::copy::Busy;
+use super::{PhoneState, blocking};
 use crate::adb::{self, DeviceState};
 
 const PORT: u16 = 5555;
@@ -241,7 +242,7 @@ pub(super) fn close(serial: &str) -> Result<(), String> {
 
 #[tauri::command]
 pub async fn phone_wifi_open(state: State<'_, PhoneState>, serial: String) -> Result<WifiPhone, String> {
-    let busy = Busy::start(&state.0)?;
+    let busy = Busy::start(&state.control)?;
     blocking(move || {
         let _busy = busy;
         open(&serial)
@@ -251,7 +252,7 @@ pub async fn phone_wifi_open(state: State<'_, PhoneState>, serial: String) -> Re
 
 #[tauri::command]
 pub async fn phone_wifi_reconnect(state: State<'_, PhoneState>, phone: WifiPhone) -> Result<WifiPhone, String> {
-    let busy = Busy::start(&state.0)?;
+    let busy = Busy::start(&state.control)?;
     blocking(move || {
         let _busy = busy;
         reconnect(&phone)
@@ -261,7 +262,7 @@ pub async fn phone_wifi_reconnect(state: State<'_, PhoneState>, phone: WifiPhone
 
 #[tauri::command]
 pub async fn phone_wifi_close(state: State<'_, PhoneState>, serial: String) -> Result<(), String> {
-    let busy = Busy::start(&state.0)?;
+    let busy = Busy::start(&state.control)?;
     blocking(move || {
         let _busy = busy;
         close(&serial)

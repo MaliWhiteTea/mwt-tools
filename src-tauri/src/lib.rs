@@ -34,10 +34,10 @@ pub fn run() {
         }))
         .plugin(tauri_plugin_autostart::init(Default::default(), Some(vec![devices::HIDDEN])))
         .plugin(tauri_plugin_notification::init())
-        .manage(phone::PhoneState::default())
         .manage(devices::DevicesState::default())
         .manage(updates::UpdateState::default())
         .setup(|app| {
+            phone::setup(app.handle())?;
             devices::setup(app.handle());
             updates::setup(app.handle());
             Ok(())

@@ -267,8 +267,13 @@ mwt-tools/
         ├── updates.rs           Kendini güncelleme ve eski sürüme dönme
         └── modules/
             ├── devices.rs       Cihazlarım: arka planda çalışma, simge, komutlar
-            ├── phone.rs         Kabloyla: listeleme, kopyalama, yedekli silme
-            ├── phone_wifi.rs    Kabloyla: kablosuz bağlanma ve kapatma
+            ├── cable.rs         Eşli telefonun kablo takılınca kabloya geçmesi
+            ├── phone/           Kabloyla sekmesi
+            │   ├── mod.rs       Komutlar
+            │   ├── storage.rs   Telefondaki dosyaları listeleme, adlandırma
+            │   ├── plan.rs      Kopyalamadan önce aynı adlı dosyalara karar verme
+            │   ├── copy.rs      Kopyalama, yedekli silme
+            │   └── wifi.rs      Kablosuz bağlanma ve kapatma
             └── video.rs         Video bilgisi okuma ve dışa aktarma
 ```
 

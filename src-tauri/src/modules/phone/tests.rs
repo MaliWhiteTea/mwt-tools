@@ -1,4 +1,15 @@
-use super::*;
+use std::fs;
+use std::path::Path;
+use std::sync::atomic::Ordering::SeqCst;
+use std::time::Instant;
+
+use mwt_link::files::{check_name, mtime_of, slashed};
+use mwt_link::{Halves, OnConflict, Outcome};
+
+use super::copy::{CANCELLED, Control, Direction, Op, Progress};
+use super::plan::{Item, make_plan};
+use super::storage::*;
+use crate::adb::{self, quote};
 
 fn item(rel: &str, is_dir: bool) -> Item {
     Item { src: format!("/x/{rel}"), rel: rel.into(), is_dir, size: 1, mtime: 0 }
@@ -31,36 +42,12 @@ fn stat_output_is_parsed_strictly() {
 }
 
 #[test]
-fn names_are_made_safe_for_windows() {
-    for (phone, pc) in [
-        ("foto.jpg", "foto.jpg"),
-        ("şöyle böyle.txt", "şöyle böyle.txt"),
-        ("12:30?.jpg", "12_30_.jpg"),
-        (r"..\..\x", ".._.._x"),
-        ("son.", "son_"),
-        ("nul.txt", "_nul.txt"),
-        ("COM1", "_COM1"),
-        ("COM10", "COM10"),
-        ("Contacts", "Contacts"),
-    ] {
-        assert_eq!(windows_name(phone), pc);
-    }
-}
-
-#[test]
-fn numbered_names_keep_the_extension() {
-    assert_eq!(numbered("/a/foto.jpg", 1), "/a/foto (1).jpg");
-    assert_eq!(numbered("/a.b/foto", 2), "/a.b/foto (2)");
-    assert_eq!(numbered("/a/.gizli", 1), "/a/.gizli (1)");
-}
-
-#[test]
 fn plan_follows_the_conflict_policy() {
     let kinds = |paths: &[String]| {
         Ok(paths
             .iter()
             .map(|p| match p.as_str() {
-                "/d/a.jpg" | "/d/a (1).jpg" => Kind::File,
+                "/d/a.jpg" | "/d/a (2).jpg" => Kind::File,
                 "/d/dir" => Kind::Dir,
                 _ => Kind::Missing,
             })
@@ -75,12 +62,12 @@ fn plan_follows_the_conflict_policy() {
     assert_eq!((skip.skipped, skip.jobs.len()), (1, 1));
     assert!(plan(OnConflict::Overwrite).jobs[0].replaces);
     let both = plan(OnConflict::KeepBoth);
-    assert!(both.jobs.iter().any(|j| j.target == "/d/a (2).jpg" && !j.replaces));
+    assert!(both.jobs.iter().any(|j| j.target == "/d/a (3).jpg" && !j.replaces));
 
     // Names that differ only in case must not overwrite each other.
     let twins = make_plan(vec![item("x.txt", false), item("X.txt", false)], "/", OnConflict::Overwrite, &kinds).unwrap();
     assert_eq!(twins.jobs[0].target, "/x.txt");
-    assert_eq!(twins.jobs[1].target, "/X (1).txt");
+    assert_eq!(twins.jobs[1].target, "/X (2).txt");
 }
 
 #[test]
@@ -125,13 +112,14 @@ fn round_trip(serial: &str, remote: &str, local: &Path) {
     fs::write(src.join("bos.txt"), "").unwrap();
     let big: Vec<u8> = (0..60_000_000u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 24) as u8).collect();
     fs::write(src.join("büyük.bin"), &big).unwrap();
-    let s = |p: &Path| local_path(p.to_str().unwrap());
+    let s = |p: &Path| slashed(p).unwrap();
+    let halves = Halves::open(local.join("half-files"));
 
     let control = Control::default();
     let emit = |_: Progress| {};
-    let op = Op { serial, control: &control, emit: &emit };
-    let done = |r: Result<TransferResult, String>| match r.unwrap() {
-        TransferResult::Done { copied, skipped, errors } => {
+    let op = Op { serial, control: &control, halves: &halves, emit: &emit };
+    let done = |r: Result<Outcome, String>| match r.unwrap() {
+        Outcome::Done { copied, skipped, errors } => {
             assert!(errors.is_empty(), "{errors:?}");
             (copied, skipped)
         }
@@ -151,7 +139,7 @@ fn round_trip(serial: &str, remote: &str, local: &Path) {
 
     // Same again: must ask, then honour the answer
     let again = |p| op.transfer(Direction::ToPhone, &[s(&src)], remote, p);
-    assert!(matches!(again(OnConflict::Ask).unwrap(), TransferResult::Conflicts { count: 3, .. }));
+    assert!(matches!(again(OnConflict::Ask).unwrap(), Outcome::Conflicts { count: 3, .. }));
     assert_eq!(done(again(OnConflict::Skip)), (0, 3));
     assert_eq!(done(again(OnConflict::Overwrite)), (3, 0));
     assert_eq!(done(again(OnConflict::KeepBoth)), (3, 0));
@@ -167,7 +155,20 @@ fn round_trip(serial: &str, remote: &str, local: &Path) {
     assert!(got.join("boş klasör").is_dir());
     assert_eq!(fs::read(got.join("it's $(x)/şöyle, böyle.txt")).unwrap(), b"merhaba");
     assert!(fs::read(got.join("büyük.bin")).unwrap() == big);
-    assert!(fs::read(got.join("büyük (1).bin")).unwrap() == big);
+    assert!(fs::read(got.join("büyük (2).bin")).unwrap() == big);
+
+    // A file that shows up during the copy is not replaced.
+    let race = local.join("yarış");
+    fs::create_dir_all(&race).unwrap();
+    let appear = |p: Progress| {
+        if p.phase == "copy" && !race.join("büyük.bin").exists() {
+            fs::write(race.join("büyük.bin"), "başkasının").unwrap();
+        }
+    };
+    let op_race = Op { serial, control: &control, halves: &halves, emit: &appear };
+    assert_eq!(done(op_race.transfer(Direction::ToPc, &[format!("{on_phone}/büyük.bin")], &s(&race), OnConflict::Ask)), (1, 0));
+    assert_eq!(fs::read(race.join("büyük.bin")).unwrap(), "başkasının".as_bytes());
+    assert!(fs::read(race.join("büyük (2).bin")).unwrap() == big);
 
     // Cancelling leaves neither a half file nor a temporary one
     let cancel_after = |dir, sources: &[String], dest: &str| {
@@ -176,7 +177,7 @@ fn round_trip(serial: &str, remote: &str, local: &Path) {
                 control.cancel();
             }
         };
-        let r = Op { serial, control: &control, emit: &stop }.transfer(dir, sources, dest, OnConflict::Ask);
+        let r = Op { serial, control: &control, halves: &halves, emit: &stop }.transfer(dir, sources, dest, OnConflict::Ask);
         control.cancel.store(false, SeqCst);
         assert_eq!(r.unwrap_err(), CANCELLED);
     };
@@ -204,7 +205,7 @@ fn round_trip(serial: &str, remote: &str, local: &Path) {
     fs::create_dir_all(&backup).unwrap();
     assert!(op.delete(&targets, Some(&backup)).unwrap_err().contains("hiçbir şey silinmedi"));
     let stop = |p: Progress| if p.phase == "copy" { control.cancel() };
-    let r = Op { serial, control: &control, emit: &stop }.delete(&targets, Some(&local.join("yedekler/yedek-2")));
+    let r = Op { serial, control: &control, halves: &halves, emit: &stop }.delete(&targets, Some(&local.join("yedekler/yedek-2")));
     control.cancel.store(false, SeqCst);
     assert!(r.unwrap_err().contains("hiçbir şey silinmedi"));
     assert!(!local.join("yedekler/yedek-2").exists());
