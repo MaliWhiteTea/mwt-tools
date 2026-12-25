@@ -7,7 +7,8 @@
 //! USB cable goes before all of these, then a network that both share.
 
 mod cable;
-mod files;
+pub mod files;
+mod halves;
 mod near;
 mod pair;
 mod proto;
@@ -30,6 +31,7 @@ use serde::Serialize;
 pub use files::{From, Source, expand, slashed};
 #[cfg(target_os = "android")]
 pub use iroh::dns::install_android_jni_context;
+pub use halves::{Halves, temp_name};
 pub use iroh::EndpointId;
 pub use pair::{Invite, finger_challenge, parse_invite};
 pub use proto::{Entry, Found, Kind, Place, Relay};
@@ -47,6 +49,9 @@ pub const ASK_ABOVE: u64 = 50 * 1024 * 1024;
 
 const DIAL_TIMEOUT: Duration = Duration::from_secs(15);
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(30);
+/// Deleting many files takes a while. If the device goes away meanwhile, the
+/// connection ends long before this.
+const DELETE_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 /// Unused connections are closed, since keeping one open costs battery.
 const IDLE_CLOSE: Duration = Duration::from_secs(40);
 /// After this long, first check that a connection still works.
@@ -120,6 +125,7 @@ struct Inner {
     kind: Kind,
     settings: Mutex<Settings>,
     store: Store,
+    halves: Halves,
     /// Connections through the network.
     conns: Mutex<HashMap<EndpointId, Arc<Conn>>>,
     cable: tokio::sync::OnceCell<cable::Cable>,
@@ -216,6 +222,7 @@ fn relay_config(relay: &Relay) -> Result<(RelayUrl, Arc<RelayConfig>), String> {
 
 impl Link {
     pub async fn start(config: Config, host: impl Host) -> Result<Link, String> {
+        let halves = Halves::open(config.store.with_file_name("half-files"));
         let store = Store::open(config.store)?;
         let relays = RelayMap::empty();
         if let Some(relay) = store.relay() {
@@ -249,6 +256,7 @@ impl Link {
             kind: config.kind,
             settings: Mutex::new(config.settings),
             store,
+            halves,
             conns: Default::default(),
             cable: Default::default(),
             cables: Default::default(),
@@ -576,7 +584,8 @@ impl Link {
             let _ = send.finish();
             Ok((proto::receive_reply(&mut recv).await?, in_use, recv))
         };
-        tokio::time::timeout(ANSWER_TIMEOUT, ask).await.map_err(|_| UNREACHABLE)?
+        let patience = if matches!(request, Request::Delete { .. }) { DELETE_TIMEOUT } else { ANSWER_TIMEOUT };
+        tokio::time::timeout(patience, ask).await.map_err(|_| UNREACHABLE)?
     }
 
     async fn ask(&self, id: EndpointId, request: &Request) -> Result<(Reply, InUse, RecvStream), String> {

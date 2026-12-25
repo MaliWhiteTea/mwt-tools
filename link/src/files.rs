@@ -5,9 +5,9 @@ use std::collections::VecDeque;
 use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
+use crate::halves::{Halves, temp_name};
 use crate::proto::{Amount, Entry, Found};
 
 /// Paths are written with "/" on every system.
@@ -127,8 +127,11 @@ pub fn safe_name(name: &str) -> String {
         out.push('_');
     }
     let stem = out.split('.').next().unwrap_or("").trim_end().to_uppercase();
-    let device = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-        || ["COM", "LPT"].iter().any(|p| stem.strip_prefix(p).is_some_and(|n| n.len() == 1 && n != "0" && n.parse::<u8>().is_ok()));
+    let device = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
+        || ["COM", "LPT"].iter().any(|p| {
+            let mut number = stem.strip_prefix(p).unwrap_or("").chars();
+            matches!((number.next(), number.next()), (Some('1'..='9' | '¹' | '²' | '³'), None))
+        });
     if device {
         out.insert(0, '_');
     }
@@ -147,11 +150,16 @@ pub fn below(base: &Path, name: &str) -> PathBuf {
     name.split('/').filter(|p| !p.is_empty()).fold(base.to_path_buf(), |at, part| at.join(safe_name(part)))
 }
 
+/// "foto.jpg" -> "foto (2).jpg"
+pub fn numbered(name: &str, n: u32) -> String {
+    let (stem, ext) = split_ext(name);
+    format!("{stem} ({n}){ext}")
+}
+
 /// `path` itself if it is free, else "name (2)", "name (3)"…
 fn candidates(path: &Path) -> impl Iterator<Item = PathBuf> + '_ {
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("dosya");
-    let (stem, ext) = split_ext(name);
-    std::iter::once(path.to_path_buf()).chain((2..10_000).map(move |n| path.with_file_name(format!("{stem} ({n}){ext}"))))
+    std::iter::once(path.to_path_buf()).chain((2..10_000).map(move |n| path.with_file_name(numbered(name, n))))
 }
 
 /// Names that a file already has, as this system sees it (phones ignore case).
@@ -159,7 +167,7 @@ pub fn existing(base: &Path, names: Vec<String>) -> Vec<String> {
     names.into_iter().filter(|n| fs::symlink_metadata(below(base, n)).is_ok_and(|m| !m.is_dir())).collect()
 }
 
-fn check_name(name: &str) -> Result<(), String> {
+pub fn check_name(name: &str) -> Result<(), String> {
     if name.trim().is_empty() || matches!(name, "." | "..") || name.contains(['/', '\\', '\0', '\n']) {
         return Err("Geçersiz ad.".into());
     }
@@ -250,17 +258,20 @@ pub struct Incoming {
     temp: PathBuf,
     target: PathBuf,
     written: u64,
+    halves: Halves,
 }
 
 impl Incoming {
-    pub fn create(target: &Path) -> Result<Self, String> {
-        static COUNTER: AtomicU64 = AtomicU64::new(0);
+    pub fn create(target: &Path, halves: &Halves) -> Result<Self, String> {
         let parent = target.parent().ok_or("Geçersiz hedef.")?;
         fs::create_dir_all(parent).map_err(|e| format!("Klasör oluşturulamadı: {e}"))?;
-        let n = COUNTER.fetch_add(1, Relaxed);
-        let temp = parent.join(format!(".mwt-link-{}-{n}.part", std::process::id()));
-        let file = OpenOptions::new().write(true).create_new(true).open(&temp).map_err(write_error)?;
-        Ok(Incoming { file: Some(file), temp, target: target.to_path_buf(), written: 0 })
+        let temp = parent.join(temp_name());
+        halves.add(&temp);
+        let file = OpenOptions::new().write(true).create_new(true).open(&temp).map_err(|e| {
+            halves.remove(&temp);
+            write_error(e)
+        })?;
+        Ok(Incoming { file: Some(file), temp, target: target.to_path_buf(), written: 0, halves: halves.clone() })
     }
 
     pub fn write(&mut self, bytes: &[u8]) -> Result<(), String> {
@@ -272,8 +283,9 @@ impl Incoming {
         self.written
     }
 
-    /// Returns where the file ended up.
-    pub fn finish(mut self, size: Option<u64>, mtime: i64, replace: bool) -> Result<PathBuf, String> {
+    /// Returns where the file ended up. With `flush`, it is certain to be on
+    /// the disk by then, which takes longer.
+    pub fn finish(mut self, size: Option<u64>, mtime: i64, replace: bool, flush: bool) -> Result<PathBuf, String> {
         if size.is_some_and(|s| s != self.written) {
             return Err("Dosya eksik geldi.".into());
         }
@@ -283,7 +295,9 @@ impl Incoming {
         {
             let _ = file.set_modified(UNIX_EPOCH + Duration::from_secs(secs));
         }
-        file.sync_all().map_err(write_error)?;
+        if flush {
+            file.sync_all().map_err(write_error)?;
+        }
         drop(file);
         if replace {
             if self.target.is_dir() {
@@ -312,7 +326,10 @@ impl Incoming {
 impl Drop for Incoming {
     fn drop(&mut self) {
         drop(self.file.take());
-        let _ = fs::remove_file(&self.temp);
+        let gone = fs::remove_file(&self.temp);
+        if gone.is_ok() || gone.is_err_and(|e| e.kind() == ErrorKind::NotFound) {
+            self.halves.remove(&self.temp);
+        }
     }
 }
 
@@ -367,4 +384,38 @@ pub fn expand(paths: &[String]) -> (Vec<Source>, Vec<String>) {
         walk(path, name, true, &mut out, &mut errors);
     }
     (out, errors)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_are_made_safe_for_every_system() {
+        for (theirs, ours) in [
+            ("foto.jpg", "foto.jpg"),
+            ("şöyle böyle.txt", "şöyle böyle.txt"),
+            ("12:30?.jpg", "12_30_.jpg"),
+            (r"..\..\x", ".._.._x"),
+            ("son.", "son_"),
+            ("..", "._"),
+            ("", "_"),
+            ("nul.txt", "_nul.txt"),
+            ("CONIN$", "_CONIN$"),
+            ("COM1", "_COM1"),
+            ("com².txt", "_com².txt"),
+            ("COM10", "COM10"),
+            ("Contacts", "Contacts"),
+        ] {
+            assert_eq!(safe_name(theirs), ours);
+        }
+        assert_eq!(safe_name(&format!("{}.jpg", "ş".repeat(200))).len(), 200);
+    }
+
+    #[test]
+    fn numbered_names_keep_the_extension() {
+        assert_eq!(numbered("foto.jpg", 2), "foto (2).jpg");
+        assert_eq!(numbered("foto", 3), "foto (3)");
+        assert_eq!(numbered(".gizli", 2), ".gizli (2)");
+    }
 }
