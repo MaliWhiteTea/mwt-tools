@@ -236,19 +236,30 @@ def publish(ask):
     artifacts = json.loads(github(f"actions/runs/{runs[0]['id']}/artifacts?per_page=100"))["artifacts"]
     release = json.loads(unpack(artifacts, "release"))
     version = release["version"]
-    if number(version) <= max(number(latest(config)), number(state.get("version", "0.0.0"))):
+    today = str(datetime.date.today())
+    try:
+        offered = latest(config)
+    except OSError as error:
+        # GitHub answered, so there is internet, but this network does not let
+        # us through to the server. Nobody would notice that otherwise.
+        if state.get("unreachable") != today and number(version) > number(state.get("version", "0.0.0")):
+            notify(f"MWT Tools {version} yayınlanamıyor", "Bu ağdan güncelleme sunucusuna ulaşılamıyor. Başka bir ağda ya da hotspot'ta kendiliğinden yeniden denenir.")
+            remember(unreachable=today)
+        raise Stop(f"Sunucuya bu ağdan ulaşılamıyor: {error}")
+    if number(version) <= max(number(offered), number(state.get("version", "0.0.0"))):
         remember(commit=commit)
         return print(f"Sürüm numarası değişmemiş ({version}).")
 
     apk_size = artifact(artifacts, "app-android")["size_in_bytes"]
     if ask and metered():
-        today = str(datetime.date.today())
         if state.get("asked") == [version, today]:
             return print("Bugün zaten soruldu.")
-        remember(asked=[version, today])
         # The Android app travels here and back.
         cost = f"İnternetin mobil veri olabilir. Yayınlamak yaklaşık {round(2 * apk_size / 1e6)} MB harcar."
-        if not notify(f"MWT Tools {version} yayınlanmaya hazır", cost, "Yayınla"):
+        answer = notify(f"MWT Tools {version} yayınlanmaya hazır", cost, "Yayınla")
+        # Only now: a question that a shutdown took away is asked again.
+        remember(asked=[version, today])
+        if not answer:
             return print("Mobil veri için izin verilmedi.")
 
     print(f"{version} yayınlanıyor.")
