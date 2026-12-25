@@ -40,6 +40,9 @@ export const exportVideo = (options: {
   mute: boolean;
   duration: number | null;
   hasAudio: boolean;
+  /** The part to keep, in seconds of the source. Null means from the beginning or up to the end. */
+  start: number | null;
+  end: number | null;
 }) => invoke<string>("export_video", { options });
 
 export const cancelExport = () => invoke<void>("cancel_export");

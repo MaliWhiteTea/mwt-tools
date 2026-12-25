@@ -1,4 +1,4 @@
-//! Video category: probe a file and export it with a new speed / audio setting.
+//! Video category: probe a file and export a part of it with a new speed / audio setting.
 
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader};
@@ -83,6 +83,30 @@ pub struct ExportOptions {
     /// Source duration in seconds, used for progress reporting.
     duration: Option<f64>,
     has_audio: bool,
+    /// The part to keep, in seconds of the source. Missing means from the
+    /// beginning, or up to the end.
+    start: Option<f64>,
+    end: Option<f64>,
+}
+
+impl ExportOptions {
+    fn check_part(&self) -> Result<(), String> {
+        let start = self.start.unwrap_or(0.0);
+        let ok = start.is_finite()
+            && start >= 0.0
+            && self.end.is_none_or(|e| e.is_finite() && e > start)
+            && self.duration.is_none_or(|d| start == 0.0 || start < d);
+        if ok { Ok(()) } else { Err("Kırpma aralığı geçersiz.".into()) }
+    }
+
+    /// How much of the source is kept, in seconds.
+    fn part_length(&self) -> Option<f64> {
+        let end = match (self.end, self.duration) {
+            (Some(e), Some(d)) => Some(e.min(d)),
+            (e, d) => e.or(d),
+        };
+        end.map(|e| e - self.start.unwrap_or(0.0))
+    }
 }
 
 #[derive(Clone, Serialize)]
@@ -109,19 +133,95 @@ fn atempo_chain(speed: f64) -> String {
     parts.join(",")
 }
 
-fn build_args(o: &ExportOptions, speed: f64, output: &Path) -> Vec<OsString> {
+/// A picture that stands still where the part begins or ends. Screen recordings
+/// store no frames while nothing changes, so a plain cut would miss the picture
+/// at the start, or show the last one for too long.
+#[derive(Debug)]
+struct Still {
+    /// Where to start reading, to have the picture that is on screen at the start.
+    seek: f64,
+    /// Frames per second to fill the gap with.
+    rate: f64,
+}
+
+const LONGEST_FRAME: f64 = 0.1;
+
+/// None when a plain cut is right, or when the file does not tell.
+fn find_still(o: &ExportOptions) -> Option<Still> {
+    if o.start.is_none() && o.end.is_none() {
+        return None;
+    }
+    let ffprobe = find_tool("ffprobe")?;
+    let read = |args: &[&str]| -> Option<serde_json::Value> {
+        let out = command(&ffprobe)
+            .args(["-v", "error", "-print_format", "json", "-select_streams", "v:0"])
+            .args(args)
+            .arg(&o.input)
+            .output()
+            .ok()?;
+        serde_json::from_slice(&out.stdout).ok()
+    };
+    let about = read(&["-show_entries", "stream=r_frame_rate:format=start_time"])?;
+    // Frame times in the file may not start at 0.
+    let zero: f64 = about["format"]["start_time"].as_str().and_then(|t| t.parse().ok()).unwrap_or(0.0);
+    let last_frame_until = |time: f64| -> Option<f64> {
+        // Frames are not stored in order, so read a little further.
+        let range = format!("{:.3}%{:.3}", time + zero, time + zero + 1.0);
+        let json = read(&["-read_intervals", &range, "-show_entries", "packet=pts_time"])?;
+        let times = json["packets"].as_array()?.iter().filter_map(|p| p["pts_time"].as_str()?.parse::<f64>().ok());
+        times.map(|t| t - zero).filter(|t| *t <= time).reduce(f64::max)
+    };
+    let start = o.start.unwrap_or(0.0);
+    let first = last_frame_until(start).unwrap_or(start);
+    let gap_at_end = || o.end.and_then(|end| Some(end - last_frame_until(end)?)).is_some_and(|gap| gap > LONGEST_FRAME);
+    if start - first <= LONGEST_FRAME && !gap_at_end() {
+        return None;
+    }
+    let rate = about["streams"][0]["r_frame_rate"].as_str().and_then(|r| r.split_once('/'));
+    let rate = rate.and_then(|(a, b)| Some(a.parse::<f64>().ok()? / b.parse::<f64>().ok()?));
+    Some(Still {
+        // A hair earlier, so rounding cannot skip the frame itself.
+        seek: (first - 0.001).max(0.0),
+        rate: rate.filter(|r| (10.0..=120.0).contains(r)).unwrap_or(60.0),
+    })
+}
+
+fn build_args(o: &ExportOptions, speed: f64, still: Option<&Still>, output: &Path) -> Vec<OsString> {
+    let (mut video, mut audio) = (format!("setpts=PTS/{speed:.6}"), atempo_chain(speed));
     let mut a: Vec<OsString> = vec![
         "-y".into(),
         "-hide_banner".into(),
         "-nostats".into(),
         "-progress".into(),
         "pipe:1".into(),
+    ];
+    // Before -i, so FFmpeg jumps straight to the start and cuts sound and
+    // picture at the same moment. Exact, because everything is encoded again.
+    let start = o.start.unwrap_or(0.0);
+    if let Some(Still { seek, rate }) = still {
+        // Reading starts early here, so the filters make the cut.
+        let mut cut = format!("start={:.6}", start - seek);
+        if let Some(end) = o.end {
+            cut += &format!(":end={:.6}", end - seek);
+        }
+        video = format!("fps={rate:.6},trim={cut},setpts=(PTS-STARTPTS)/{speed:.6}");
+        audio = format!("atrim={cut},asetpts=PTS-STARTPTS,{audio}");
+        a.extend(["-ss".into(), format!("{seek:.6}").into()]);
+    } else {
+        if o.start.is_some() {
+            a.extend(["-ss".into(), format!("{start:.3}").into()]);
+        }
+        if let Some(end) = o.end {
+            a.extend(["-t".into(), format!("{:.3}", end - start).into()]);
+        }
+    }
+    a.extend([
         "-i".into(),
         o.input.clone().into(),
         "-map".into(),
         "0:v:0".into(),
         "-filter:v".into(),
-        format!("setpts=PTS/{speed:.6}").into(),
+        video.into(),
         "-c:v".into(),
         "libx264".into(),
         "-preset".into(),
@@ -130,7 +230,7 @@ fn build_args(o: &ExportOptions, speed: f64, output: &Path) -> Vec<OsString> {
         "20".into(),
         "-pix_fmt".into(),
         "yuv420p".into(),
-    ];
+    ]);
     if o.mute || !o.has_audio {
         a.push("-an".into());
     } else {
@@ -138,7 +238,7 @@ fn build_args(o: &ExportOptions, speed: f64, output: &Path) -> Vec<OsString> {
             "-map".into(),
             "0:a:0".into(),
             "-filter:a".into(),
-            atempo_chain(speed).into(),
+            audio.into(),
             "-c:a".into(),
             "aac".into(),
             "-b:a".into(),
@@ -163,6 +263,7 @@ pub async fn export_video(
     if same_file(&options.input, &options.output) {
         return Err("Çıktı dosyası kaynak dosyayla aynı olamaz.".into());
     }
+    options.check_part()?;
     let speed = sanitize_speed(options.speed)?;
     let ffmpeg = find_tool("ffmpeg").ok_or("FFmpeg bulunamadı. Lütfen FFmpeg kurun.")?;
     let (child, cancelled) = (state.child.clone(), state.cancelled.clone());
@@ -195,7 +296,7 @@ fn export(
     emit: &dyn Fn(Progress),
 ) -> Result<(), String> {
     let part = part_name(Path::new(&options.output));
-    let result = run(ffmpeg, build_args(options, speed, &part), options.duration.map(|d| d / speed), slot, emit).and_then(|()| {
+    let result = run(ffmpeg, build_args(options, speed, find_still(options).as_ref(), &part), options.part_length().map(|d| d / speed), slot, emit).and_then(|()| {
         if *cancelled.lock().unwrap() {
             return Err(String::new());
         }
@@ -305,8 +406,10 @@ mod ffmpeg_tests {
                 mute,
                 duration: Some(4.0),
                 has_audio: true,
+                start: None,
+                end: None,
             };
-            let status = command(&ffmpeg).args(build_args(&opts, speed, &output)).output().unwrap();
+            let status = command(&ffmpeg).args(build_args(&opts, speed, None, &output)).output().unwrap();
             assert!(status.status.success(), "{}", String::from_utf8_lossy(&status.stderr));
             let info = probe(&opts.output).unwrap();
             let expected = 4.0 / speed;
@@ -314,6 +417,86 @@ mod ffmpeg_tests {
             assert!((got - expected).abs() < 0.3, "speed {speed}: got {got}, want {expected}");
             assert_eq!(info.has_audio, !mute);
         }
+    }
+
+    /// The picture is one flat gray per second, so a frame tells where it came from.
+    /// The second source stands still from 2 to 8, like a screen recording.
+    #[test]
+    fn export_keeps_only_the_chosen_part() {
+        let Some(ffmpeg) = find_tool("ffmpeg") else { return };
+        let dir = std::env::temp_dir().join(format!("mwt-tools-test-trim-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (input, output) = (dir.join("in.mp4"), dir.join("out.mp4"));
+        let make = |frames: &str| {
+            let picture = format!("color=black:size=64x64:rate=25:duration=10,format=gray,geq=lum='20+20*floor(T)',select='{frames}'");
+            let made = command(&ffmpeg)
+                .args(["-y", "-v", "error", "-f", "lavfi", "-i", &picture, "-f", "lavfi", "-i", "sine=frequency=440:duration=10",
+                       "-fps_mode", "vfr", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac"])
+                .arg(&input)
+                .status()
+                .unwrap();
+            assert!(made.success());
+            std::fs::read(&input).unwrap()
+        };
+        // Second of the source that is seen `at` seconds into the result.
+        let second = |at: f64| {
+            let out = command(&ffmpeg)
+                .args(["-v", "error", "-ss", &at.to_string(), "-i"])
+                .arg(&output)
+                .args(["-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "gray", "-"])
+                .output()
+                .unwrap();
+            (out.stdout[64 * 32 + 32] as f64 / 20.0).round() as i32 - 1
+        };
+        let (slot, cancelled) = (Mutex::new(None), Mutex::new(false));
+        let check = |start, end, speed: f64, mute, still, first, last| {
+            let options = ExportOptions {
+                input: input.to_string_lossy().into(),
+                output: output.to_string_lossy().into(),
+                speed,
+                mute,
+                duration: Some(10.0),
+                has_audio: true,
+                start,
+                end,
+            };
+            let name = format!("{start:?}-{end:?} at {speed}");
+            let length = (end.unwrap_or(10.0) - start.unwrap_or(0.0)) / speed;
+            options.check_part().unwrap();
+            assert_eq!(options.part_length().unwrap() / speed, length);
+            assert_eq!(find_still(&options).is_some(), still, "{name}");
+            export(&ffmpeg, &options, speed, &slot, &cancelled, &|_| ()).unwrap();
+            let info = probe(&options.output).unwrap();
+            let got = info.duration.unwrap();
+            assert!((got - length).abs() < 0.15, "{name}: got {got}, want {length}");
+            assert_eq!(info.has_audio, !mute);
+            assert_eq!((second(0.0), second(length - 0.2)), (first, last), "{name}");
+        };
+        let before = make("1");
+        check(Some(3.0), Some(7.0), 1.0, false, false, 3, 6);
+        check(Some(3.0), Some(7.0), 2.0, false, false, 3, 6);
+        check(Some(5.0), Some(6.0), 0.5, true, false, 5, 5);
+        check(None, Some(2.0), 1.0, false, false, 0, 1);
+        check(Some(8.0), None, 1.0, false, false, 8, 9);
+        assert_eq!(std::fs::read(&input).unwrap(), before);
+
+        make("lt(t,2)+gte(t,8)");
+        check(Some(4.0), Some(6.0), 1.0, false, true, 1, 1);
+        check(Some(4.0), Some(6.0), 2.0, true, true, 1, 1);
+        check(Some(5.0), Some(9.5), 1.0, false, true, 1, 9);
+        check(Some(5.0), None, 1.0, false, true, 1, 9);
+        check(Some(0.5), Some(5.0), 1.0, true, true, 0, 1);
+        check(None, Some(9.0), 1.0, false, false, 0, 8);
+
+        let part = |start, end| {
+            let (input, output) = (String::new(), String::new());
+            ExportOptions { input, output, speed: 1.0, mute: false, duration: Some(10.0), has_audio: true, start, end }.check_part()
+        };
+        assert!(part(None, None).is_ok());
+        for (start, end) in [(Some(5.0), Some(5.0)), (Some(-1.0), None), (Some(10.0), None), (None, Some(0.0)), (Some(f64::NAN), None)] {
+            assert!(part(start, end).is_err(), "{start:?}-{end:?}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// Neither cancelling nor an error may touch what is already there.
@@ -337,6 +520,8 @@ mod ffmpeg_tests {
             mute: true,
             duration: Some(20.0),
             has_audio: false,
+            start: None,
+            end: None,
         };
         let names = || std::fs::read_dir(&dir).unwrap().count();
         let (slot, cancelled) = (Mutex::new(None::<Child>), Mutex::new(false));
@@ -385,8 +570,10 @@ mod ffmpeg_tests {
             mute: false,
             duration: Some(60.0),
             has_audio: true,
+            start: None,
+            end: None,
         };
-        let out = command(&ffmpeg).args(build_args(&opts, 100.0, &output)).output().unwrap();
+        let out = command(&ffmpeg).args(build_args(&opts, 100.0, None, &output)).output().unwrap();
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         let info = probe(&opts.output).unwrap();
         let got = info.duration.unwrap();
