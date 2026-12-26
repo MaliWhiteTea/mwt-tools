@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Part of tests/android.sh: the app on the emulator finds a new version on a
-local server. It must not use mobile data for it, must refuse a version that
-somebody else signed, and must install a good one without asking.
+local server. It must refuse a version that somebody else signed, must install
+a good one without asking, and must not use mobile data for it.
 Usage: android_update.py <test key> <signed apk with the test key>"""
 
 import http.server
@@ -55,6 +55,27 @@ def uses(dump, transport):
     return any(f"network{{{default}}}" in line and f"Transports: {transport}" in line for line in dump.splitlines())
 
 
+def use_mobile_data():
+    def ready():
+        return uses(shell("dumpsys connectivity"), "CELLULAR")
+
+    for _ in range(4):
+        shell("svc data enable")
+        shell("svc wifi disable")
+        end = time.time() + 45
+        while time.time() < end and not ready():
+            time.sleep(1)
+        if ready():
+            break
+        # The emulated mobile network sometimes does not come up by itself.
+        print("no mobile data yet, turning the radios off and on")
+        shell("cmd connectivity airplane-mode enable")
+        time.sleep(5)
+        shell("cmd connectivity airplane-mode disable")
+    wait("the phone uses CELLULAR", ready)
+    time.sleep(3)
+
+
 def look():
     """What Android does every few hours."""
     requests.clear()
@@ -93,47 +114,30 @@ def main(key, apk):
     # What the user allows once in the settings.
     shell(f"appops set {APP} REQUEST_INSTALL_PACKAGES allow")
 
-    def expensive(yes):
-        transport = "CELLULAR" if yes else "WIFI"
-        # The line of the default network names it and says what it can do.
-        dump = lambda: shell("dumpsys connectivity")  # noqa: E731
-        for attempt in range(4):
-            shell("svc data enable")
-            shell(f"svc wifi {'disable' if yes else 'enable'}")
-            end = time.time() + 45
-            while time.time() < end and not uses(dump(), transport):
-                time.sleep(1)
-            if uses(dump(), transport):
-                break
-            # The emulated mobile network sometimes does not come up by itself.
-            print(f"no {transport} yet, turning the radios off and on")
-            shell("cmd connectivity airplane-mode enable")
-            time.sleep(5)
-            shell("cmd connectivity airplane-mode disable")
-        wait(f"the phone uses {transport}", lambda: uses(dump(), transport))
-        time.sleep(3)
-
+    # The emulator starts on Wi-Fi. It does not always find its way back there,
+    # so mobile data comes last.
+    wait("the phone uses WIFI", lambda: uses(shell("dumpsys connectivity"), "WIFI"))
     before = installed()
-    offer("90.0.0", key)
-    expensive(True)
-    look()
-    time.sleep(10)
-    assert not any("app.apk" in r for r in requests), "downloaded over a connection that costs money"
-    print("ok: mobile data is not used without asking")
-
-    expensive(False)
     other = root / "other.pem"
     publish.run("openssl", "genpkey", "-algorithm", "ed25519", "-out", other)
-    offer("91.0.0", other)
+    offer("90.0.0", other)
     look()
     time.sleep(10)
     assert not any("app.apk" in r for r in requests) and installed() == before
     print("ok: a version with another signature is ignored")
 
-    offer("92.0.0", key)
+    offer("91.0.0", key)
     look()
     wait("the new version is installed without a question", lambda: installed() != before)
     wait("the connection is running again", lambda: "LinkService" in shell(f"dumpsys activity services {APP}"))
+
+    use_mobile_data()
+    before = installed()
+    offer("92.0.0", key)
+    look()
+    time.sleep(10)
+    assert not any("app.apk" in r for r in requests) and installed() == before, "used a connection that costs money"
+    print("ok: mobile data is not used without asking")
 
 
 if __name__ == "__main__":
