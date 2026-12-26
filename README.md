@@ -48,6 +48,7 @@ Uygulama ana ekrandaki **kategorilerden** oluşur. Bir kategoriye tıklayınca o
 | Sınırsız hız | 0.01x'ten 100x'e, hatta 1000x'e kadar. Kaydırıcı, hazır düğmeler ya da elle yazarak |
 | Ses perdesi koruma | Hızlandırınca ses incelmez, yavaşlatınca kalınlaşmaz |
 | Sesi kapatma | Tek tıkla sessiz video |
+| Sıkıştırma | Hafif, Dengeli ve En küçük seçenekleri. Sonucun en fazla ne kadar yer kaplayacağı önceden görünür |
 | Yeni dosyaya kaydetme | Orijinal dosyaya dokunulmaz, sonuç yeni bir MP4 olarak yazılır |
 | İlerleme ve iptal | Kaydederken yüzde gösterilir, istersen iptal edersin |
 
@@ -169,7 +170,8 @@ Hazır paketler `src-tauri/target/release/bundle/` klasörüne yazılır (Linux'
 3. İstersen kırp: videonun altındaki çubuğun iki ucunu sürükle, süreyi kutuya yaz ya da videoyu istediğin yerde durdurup **Buradan başlat** ve **Burada bitir** düğmelerine bas. Oynatınca yalnızca seçtiğin parça oynar.
 4. Hızı kaydırıcıyla, `0.5x`, `2x`, `100x` gibi düğmelerle ya da kutucuğa istediğin sayıyı yazarak ayarla. Yeni süre altta görünür.
 5. İstersen **Ses** düğmesiyle sesi kapat.
-6. **Yeni dosya olarak kaydet** ile kaydedeceğin yeri seç. Dosya adı ayarlara göre otomatik önerilir, örneğin `tatil_kesit_2x_sessiz.mp4`.
+6. Dosya küçülsün istersen **Sıkıştırma** altından bir düzey seç. Hız, ses ve kırpma ile birlikte kullanılabilir.
+7. **Yeni dosya olarak kaydet** ile kaydedeceğin yeri seç. Dosya adı ayarlara göre otomatik önerilir, örneğin `tatil_kesit_2x_sessiz.mp4`.
 
 ### Cihazlarım
 
@@ -287,6 +289,7 @@ mwt-tools/
 - **Önizleme** tarayıcının kendi video oynatıcısıyla yapılır. Hız ve ses ayarı oynatıcıya anında uygulanır. Linux'ta video oynatıcıya yalnızca bu bilgisayardan erişilen küçük bir sunucuyla verilir, çünkü Tauri'nin kendi yolu ileri sarınca videoyu yarıda keser.
 - **Kaydetme** işini FFmpeg yapar. Görüntü `setpts` filtresiyle, ses `atempo` filtresiyle hızlandırılır. `atempo` en iyi 0.5 ile 2 arasında çalıştığı için yüksek hızlarda filtre zincirlenir (4x için `atempo=2,atempo=2`, 100x için altı tane `atempo=2` ve bir `atempo=1.5625`). Hız sınırı yoktur, sadece 0.01x altına inilemez.
 - **Kırpma** kareye kadar kesindir, çünkü video zaten yeniden kodlanır. Ekran kayıtlarında görüntü durağanken dosyada kare bulunmaz; kesim böyle bir ana denk gelirse o anda ekranda olan görüntü kullanılır.
+- **Sıkıştırma** sonucu, seçilen parçanın asıl dosyada kapladığı yerin en fazla %70'i (Hafif), %45'i (Dengeli) ya da %25'i (En küçük) olacak şekilde sınırlar (`-maxrate`). Kolay görüntülerde `-crf` sayesinde dosya bundan da küçük olur. Dengeli en fazla 1080p, En küçük en fazla 720p kaydeder. Bit hızı zaten çok düşük videolarda bu sınır tutmayabilir; dosya küçülmediyse uygulama bunu söyler.
 - Tarayıcının oynatıcısı en fazla 16x oynatabildiği için daha yüksek hızlarda önizleme 16x'te kalır ve bunu belirten bir not çıkar. Kaydedilen dosya ise seçtiğin hızda olur. Çıktı H.264 + AAC MP4'tür.
 - **FFmpeg aranırken** önce uygulamanın yanındaki kopyaya, sonra sistemdeki `PATH`'e bakılır. adb'de sıra terstir, çünkü iki farklı adb sürümü birbirinin sunucusunu kapatır.
 - **Kabloyla** sekmesinde listeleme, silme ve adlandırma `adb shell` ile yapılır. Dosyalar adb'nin kendi aktarım protokolüyle kopyalanır, ilerleme yüzdesi buradan gelir.
@@ -300,7 +303,7 @@ cd src-tauri
 cargo test
 ```
 
-Testler örnek videolar üretir, 2x, 0.25x (sessiz), 4x, 8x ve 100x hızla dışa aktarır, çıkan dosyaların süresini ve sesini kontrol eder. Kırpma testi, çıkan karelerin kaynağın doğru saniyesinden geldiğine de bakar.
+Testler örnek videolar üretir, 2x, 0.25x (sessiz), 4x, 8x ve 100x hızla dışa aktarır, çıkan dosyaların süresini ve sesini kontrol eder. Kırpma testi, çıkan karelerin kaynağın doğru saniyesinden geldiğine de bakar. Sıkıştırma testi, her düzeyin kendi boyut sınırını aşmadığını kontrol eder.
 
 Telefon testi bağlı bir telefon ister ve yalnızca kendi açtığı klasörde çalışır. Seri numarasını `adb devices` gösterir:
 
@@ -421,7 +424,8 @@ Sunucu bilgisi `~/.config/mwt-tools/publish.json` dosyasında durur, repoya girm
 - [x] Kendini güncelleyen uygulamalar
 - [ ] Cihazlarım: pano ve bildirim paylaşımı
 - [x] Video: kırpma
-- [ ] Video: format dönüştürme, sıkıştırma
+- [x] Video: sıkıştırma
+- [ ] Video: format dönüştürme
 - [ ] Yeni kategoriler (görsel, PDF, ses, not)
 - [ ] Yerel yapay zekâ desteği (Ollama / llama.cpp ile, yine internetsiz)
 - [x] Windows kurulum paketi

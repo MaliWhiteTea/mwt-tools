@@ -1,4 +1,4 @@
-//! Video category: probe a file and export a part of it with a new speed / audio setting.
+//! Video category: probe a file and export a part of it with a new speed, audio setting or size.
 
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader};
@@ -43,6 +43,8 @@ pub struct VideoInfo {
     has_audio: bool,
     width: Option<u32>,
     height: Option<u32>,
+    /// In bytes.
+    size: u64,
 }
 
 #[tauri::command]
@@ -70,7 +72,41 @@ fn probe(path: &str) -> Result<VideoInfo, String> {
         has_audio: streams.iter().any(|s| s["codec_type"] == "audio"),
         width: video.and_then(|v| v["width"].as_u64()).map(|v| v as u32),
         height: video.and_then(|v| v["height"].as_u64()).map(|v| v as u32),
+        size: file_size(path),
     })
+}
+
+fn file_size(path: &str) -> u64 {
+    std::fs::metadata(path).map_or(0, |m| m.len())
+}
+
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum Compress {
+    Light,
+    Balanced,
+    Small,
+}
+
+struct Level {
+    /// Largest result, as a share of the source. Same numbers as in api.ts.
+    share: f64,
+    /// Quality to stop at, so an easy picture gets even smaller than that.
+    crf: u32,
+    /// Longest allowed short side of the picture, in pixels.
+    side: u32,
+    /// Bits per second.
+    audio: f64,
+}
+
+impl Compress {
+    fn level(self) -> Level {
+        match self {
+            Compress::Light => Level { share: 0.7, crf: 23, side: 2160, audio: 160_000.0 },
+            Compress::Balanced => Level { share: 0.45, crf: 26, side: 1080, audio: 128_000.0 },
+            Compress::Small => Level { share: 0.25, crf: 29, side: 720, audio: 96_000.0 },
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -87,6 +123,8 @@ pub struct ExportOptions {
     /// beginning, or up to the end.
     start: Option<f64>,
     end: Option<f64>,
+    /// Missing means keep the quality, whatever size that takes.
+    compress: Option<Compress>,
 }
 
 impl ExportOptions {
@@ -106,6 +144,18 @@ impl ExportOptions {
             (e, d) => e.or(d),
         };
         end.map(|e| e - self.start.unwrap_or(0.0))
+    }
+
+    /// Bits per second for sound and picture that keep the result within the
+    /// share of its level. None when the length or size of the source is unknown.
+    fn rates(&self, level: &Level, speed: f64) -> Option<(f64, f64)> {
+        let (whole, part) = (self.duration.filter(|d| *d > 0.0)?, self.part_length()?);
+        let bits = Some(file_size(&self.input) as f64 * 8.0).filter(|b| *b > 0.0)? * part / whole * level.share;
+        let length = part / speed;
+        let sound = if self.mute || !self.has_audio { 0.0 } else { (bits / length * 0.35).clamp(32_000.0, level.audio) };
+        // One second more: the encoder may save up that much and spend it at once.
+        let picture = (bits - sound * length) / (length + 1.0);
+        Some((sound, picture.clamp(30_000.0, 1_000_000_000.0)))
     }
 }
 
@@ -215,6 +265,11 @@ fn build_args(o: &ExportOptions, speed: f64, still: Option<&Still>, output: &Pat
             a.extend(["-t".into(), format!("{:.3}", end - start).into()]);
         }
     }
+    let level = o.compress.map(Compress::level);
+    // H.264 needs even sides. Never makes the picture larger.
+    let side = level.as_ref().map_or("min(iw,ih)".into(), |l| format!("min({},min(iw,ih))", l.side));
+    video += &format!(",scale=w='if(gt(iw,ih),-2,trunc({side}/2)*2)':h='if(gt(iw,ih),trunc({side}/2)*2,-2)'");
+    let rates = level.as_ref().and_then(|l| o.rates(l, speed));
     a.extend([
         "-i".into(),
         o.input.clone().into(),
@@ -227,10 +282,13 @@ fn build_args(o: &ExportOptions, speed: f64, still: Option<&Still>, output: &Pat
         "-preset".into(),
         "medium".into(),
         "-crf".into(),
-        "20".into(),
+        level.as_ref().map_or(20, |l| l.crf).to_string().into(),
         "-pix_fmt".into(),
         "yuv420p".into(),
     ]);
+    if let Some((_, picture)) = rates {
+        a.extend(["-maxrate".into(), format!("{picture:.0}").into(), "-bufsize".into(), format!("{picture:.0}").into()]);
+    }
     if o.mute || !o.has_audio {
         a.push("-an".into());
     } else {
@@ -242,7 +300,7 @@ fn build_args(o: &ExportOptions, speed: f64, still: Option<&Still>, output: &Pat
             "-c:a".into(),
             "aac".into(),
             "-b:a".into(),
-            "192k".into(),
+            format!("{:.0}", rates.map(|r| r.0).or(level.map(|l| l.audio)).unwrap_or(192_000.0)).into(),
         ]);
     }
     a.extend(["-movflags".into(), "+faststart".into(), output.into()]);
@@ -254,12 +312,19 @@ fn same_file(a: &str, b: &str) -> bool {
     a == b || matches!((std::fs::canonicalize(a), std::fs::canonicalize(b)), (Ok(a), Ok(b)) if a == b)
 }
 
+#[derive(Serialize)]
+pub struct Saved {
+    path: String,
+    /// In bytes.
+    size: u64,
+}
+
 #[tauri::command]
 pub async fn export_video(
     app: AppHandle,
     state: State<'_, ExportState>,
     options: ExportOptions,
-) -> Result<String, String> {
+) -> Result<Saved, String> {
     if same_file(&options.input, &options.output) {
         return Err("Çıktı dosyası kaynak dosyayla aynı olamaz.".into());
     }
@@ -271,7 +336,7 @@ pub async fn export_video(
     tauri::async_runtime::spawn_blocking(move || {
         let emit = |p| drop(app.emit("video-export-progress", p));
         export(&ffmpeg, &options, speed, &child, &cancelled, &emit)?;
-        Ok(options.output)
+        Ok(Saved { size: file_size(&options.output), path: options.output })
     })
     .await
     .map_err(|e| e.to_string())?
@@ -408,6 +473,7 @@ mod ffmpeg_tests {
                 has_audio: true,
                 start: None,
                 end: None,
+                compress: None,
             };
             let status = command(&ffmpeg).args(build_args(&opts, speed, None, &output)).output().unwrap();
             assert!(status.status.success(), "{}", String::from_utf8_lossy(&status.stderr));
@@ -459,6 +525,7 @@ mod ffmpeg_tests {
                 has_audio: true,
                 start,
                 end,
+                compress: None,
             };
             let name = format!("{start:?}-{end:?} at {speed}");
             let length = (end.unwrap_or(10.0) - start.unwrap_or(0.0)) / speed;
@@ -490,12 +557,67 @@ mod ffmpeg_tests {
 
         let part = |start, end| {
             let (input, output) = (String::new(), String::new());
-            ExportOptions { input, output, speed: 1.0, mute: false, duration: Some(10.0), has_audio: true, start, end }.check_part()
+            ExportOptions { input, output, speed: 1.0, mute: false, duration: Some(10.0), has_audio: true, start, end, compress: None }.check_part()
         };
         assert!(part(None, None).is_ok());
         for (start, end) in [(Some(5.0), Some(5.0)), (Some(-1.0), None), (Some(10.0), None), (None, Some(0.0)), (Some(f64::NAN), None)] {
             assert!(part(start, end).is_err(), "{start:?}-{end:?}");
         }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The source is noise that is already small, so every level runs into its size limit.
+    #[test]
+    fn compressing_stays_within_the_limit() {
+        let Some(ffmpeg) = find_tool("ffmpeg") else { return };
+        let dir = std::env::temp_dir().join(format!("mwt-tools-test-compress-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (input, output) = (dir.join("in.mp4"), dir.join("out.mp4"));
+        let make = |size: &str| {
+            let picture = format!("testsrc2=size={size}:rate=25:duration=8,noise=alls=40:allf=t");
+            let made = command(&ffmpeg)
+                .args(["-y", "-v", "error", "-f", "lavfi", "-i", &picture, "-f", "lavfi", "-i", "sine=frequency=440:duration=8",
+                       "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv444p", "-crf", "36", "-c:a", "aac"])
+                .arg(&input)
+                .status()
+                .unwrap();
+            assert!(made.success());
+        };
+        let (slot, cancelled) = (Mutex::new(None), Mutex::new(false));
+        let check = |compress: Option<Compress>, speed, start: Option<f64>, end: Option<f64>, mute, width, height| {
+            let options = ExportOptions {
+                input: input.to_string_lossy().into(),
+                output: output.to_string_lossy().into(),
+                speed,
+                mute,
+                duration: Some(8.0),
+                has_audio: true,
+                start,
+                end,
+                compress,
+            };
+            let part = options.part_length().unwrap();
+            let name = format!("{compress:?} {start:?}-{end:?} at {speed}");
+            export(&ffmpeg, &options, speed, &slot, &cancelled, &|_| ()).unwrap();
+            let info = probe(&options.output).unwrap();
+            assert_eq!((info.width, info.height, info.has_audio), (Some(width), Some(height), !mute), "{name}");
+            assert!((info.duration.unwrap() - part / speed).abs() < 0.2, "{name}: {:?}", info.duration);
+            if let Some(c) = compress {
+                let share = info.size as f64 / (file_size(&options.input) as f64 * part / 8.0);
+                println!("{name}: {share:.2}");
+                assert!(share <= c.level().share * 1.05, "{name}: {share}");
+            }
+        };
+        make("1280x960");
+        check(Some(Compress::Light), 1.0, None, None, false, 1280, 960);
+        check(Some(Compress::Balanced), 1.0, None, None, false, 1280, 960);
+        check(Some(Compress::Small), 1.0, None, None, false, 960, 720);
+        check(Some(Compress::Balanced), 2.0, Some(2.0), Some(6.0), false, 1280, 960);
+        check(Some(Compress::Balanced), 0.5, None, Some(3.0), true, 1280, 960);
+        // Upright, and with odd sides like some screen recordings.
+        make("801x1201");
+        check(Some(Compress::Small), 1.0, None, None, true, 720, 1080);
+        check(None, 1.0, None, Some(1.0), true, 800, 1200);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -522,6 +644,7 @@ mod ffmpeg_tests {
             has_audio: false,
             start: None,
             end: None,
+            compress: None,
         };
         let names = || std::fs::read_dir(&dir).unwrap().count();
         let (slot, cancelled) = (Mutex::new(None::<Child>), Mutex::new(false));
@@ -572,6 +695,7 @@ mod ffmpeg_tests {
             has_audio: true,
             start: None,
             end: None,
+            compress: None,
         };
         let out = command(&ffmpeg).args(build_args(&opts, 100.0, None, &output)).output().unwrap();
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));

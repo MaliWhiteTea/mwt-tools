@@ -4,6 +4,7 @@ import { MuteIcon, VolumeIcon } from "../../components/Icons";
 import { platform } from "../../platform";
 import {
   cancelExport,
+  COMPRESS,
   exportVideo,
   ExportProgress,
   ffmpegStatus,
@@ -47,12 +48,19 @@ function formatTime(sec: number | null | undefined) {
   return `${h ? h + ":" : ""}${mm}:${String(r).padStart(2, "0")}`;
 }
 
+function formatSize(bytes: number) {
+  const mb = bytes / 1e6;
+  if (mb < 0.1) return `${Math.max(1, Math.round(bytes / 1000))} KB`;
+  if (mb >= 1000) return `${(mb / 1000).toLocaleString("tr", { maximumFractionDigits: 1 })} GB`;
+  return `${mb.toLocaleString("tr", { maximumFractionDigits: mb < 10 ? 1 : 0 })} MB`;
+}
+
 const formatSpeed = (s: number) => `${Number(s.toFixed(2))}x`;
 
 type ExportState =
   | { kind: "idle" }
   | { kind: "running"; progress: ExportProgress | null }
-  | { kind: "done"; output: string }
+  | { kind: "done"; output: string; size: number; grew: boolean }
   | { kind: "error"; message: string };
 
 export function VideoTool() {
@@ -64,6 +72,7 @@ export function VideoTool() {
   const [previewError, setPreviewError] = useState(false);
   const [speed, setSpeed] = useState(1);
   const [muted, setMuted] = useState(false);
+  const [compress, setCompress] = useState(COMPRESS[0]);
   const [part, setPart] = useState<Part>(WHOLE);
   const [exp, setExp] = useState<ExportState>({ kind: "idle" });
   const [speedText, setSpeedText] = useState("1");
@@ -159,11 +168,14 @@ export function VideoTool() {
   }
 
   const trimmed = part.start > 0 || part.end != null;
+  const partLength = info?.duration != null ? (part.end ?? info.duration) - part.start : null;
+  /** What the chosen part takes up in the source, in bytes. */
+  const partSize = info?.duration && partLength != null ? (info.size * partLength) / info.duration : null;
 
   async function runExport() {
     if (!path) return;
     const { dir, stem } = splitPath(path);
-    const suffix = `${trimmed ? "_kesit" : ""}${speed !== 1 ? `_${formatSpeed(speed)}` : ""}${muted ? "_sessiz" : ""}` || "_kopya";
+    const suffix = `${trimmed ? "_kesit" : ""}${speed !== 1 ? `_${formatSpeed(speed)}` : ""}${muted ? "_sessiz" : ""}${compress.id ? "_kucuk" : ""}` || "_kopya";
     const output = await save({
       defaultPath: `${dir}${stem}${suffix}.mp4`,
       filters: [{ name: "MP4 video", extensions: ["mp4"] }],
@@ -181,8 +193,10 @@ export function VideoTool() {
         hasAudio: info?.hasAudio ?? true,
         start: part.start || null,
         end: part.end,
+        compress: compress.id,
       });
-      setExp({ kind: "done", output: out });
+      const grew = compress.id != null && partSize != null && out.size >= partSize;
+      setExp({ kind: "done", output: out.path, size: out.size, grew });
     } catch (e) {
       setExp({ kind: "error", message: String(e) });
     }
@@ -190,7 +204,7 @@ export function VideoTool() {
 
   const running = exp.kind === "running";
   const ratio = running ? exp.progress?.ratio ?? null : null;
-  const newDuration = info?.duration != null ? ((part.end ?? info.duration) - part.start) / speed : null;
+  const newDuration = partLength != null ? partLength / speed : null;
   const noAudio = info != null && !info.hasAudio;
 
   return (
@@ -291,6 +305,7 @@ export function VideoTool() {
                     </span>
                   )}
                   <span>{info.hasAudio ? "Sesli" : "Ses yok"}</span>
+                  <span>{formatSize(info.size)}</span>
                 </>
               ) : (
                 <span>Bilgiler okunuyor…</span>
@@ -374,6 +389,31 @@ export function VideoTool() {
               </button>
             </div>
 
+            <div className="control">
+              <span className="label">Sıkıştırma</span>
+              <div className="presets">
+                {COMPRESS.map((c) => (
+                  <button
+                    key={c.label}
+                    className={c === compress ? "active" : ""}
+                    disabled={running}
+                    onClick={() => setCompress(c)}
+                  >
+                    {c.label}
+                  </button>
+                ))}
+              </div>
+              <p className="hint muted">
+                {compress.id && partSize != null && (
+                  <>
+                    Yeni boyut: <strong>en fazla yaklaşık {formatSize(partSize * compress.share)}</strong>.{" "}
+                  </>
+                )}
+                {compress.hint}
+                {compress.id && " Önizlemede sıkıştırma görünmez."}
+              </p>
+            </div>
+
             <div className="control export">
               {running ? (
                 <>
@@ -401,8 +441,11 @@ export function VideoTool() {
               )}
               {exp.kind === "done" && (
                 <p className="success">
-                  Kaydedildi: <span className="path">{exp.output}</span>
+                  Kaydedildi ({formatSize(exp.size)}): <span className="path">{exp.output}</span>
                 </p>
+              )}
+              {exp.kind === "done" && exp.grew && (
+                <p className="hint warn">Bu video zaten iyi sıkıştırılmış, daha fazla küçülmedi.</p>
               )}
               {exp.kind === "error" && <p className="error">{exp.message}</p>}
             </div>
