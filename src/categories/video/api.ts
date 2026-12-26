@@ -17,7 +17,19 @@ export interface VideoInfo {
   hasAudio: boolean;
   width: number | null;
   height: number | null;
+  /** In bytes. */
+  size: number;
 }
+
+export type Compress = "light" | "balanced" | "small";
+
+/** Largest result as a share of the source. Same numbers as in video.rs. */
+export const COMPRESS: { id: Compress | null; label: string; share: number; hint: string }[] = [
+  { id: null, label: "Kapalı", share: 1, hint: "Görüntü kalitesi korunur, boyut hedeflenmez." },
+  { id: "light", label: "Hafif", share: 0.7, hint: "Kalite farkı çoğu videoda göze çarpmaz." },
+  { id: "balanced", label: "Dengeli", share: 0.45, hint: "Paylaşmak için uygun. Çözünürlük en fazla 1080p olur." },
+  { id: "small", label: "En küçük", share: 0.25, hint: "Kalite belirgin düşebilir. Çözünürlük en fazla 720p olur." },
+];
 
 export interface FfmpegStatus {
   available: boolean;
@@ -48,7 +60,9 @@ export const exportVideo = (options: {
   /** The part to keep, in seconds of the source. Null means from the beginning or up to the end. */
   start: number | null;
   end: number | null;
-}) => invoke<string>("export_video", { options });
+  /** Null means keep the quality, whatever size that takes. */
+  compress: Compress | null;
+}) => invoke<{ path: string; size: number }>("export_video", { options });
 
 export const cancelExport = () => invoke<void>("cancel_export");
 
