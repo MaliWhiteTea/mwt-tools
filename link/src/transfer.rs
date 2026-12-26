@@ -547,7 +547,7 @@ impl Link {
             match self.fetch_part(&conn, job, entry, &target, before, &mut half).await {
                 Ok(true) => {
                     let (file, size, mtime) = half.expect("just completed");
-                    return blocking(move || file.finish(Some(size), mtime, replace)).await.map(drop);
+                    return blocking(move || file.finish(Some(size), mtime, replace, true)).await.map(drop);
                 }
                 Ok(false) if retry.again(job) => {}
                 Ok(false) => return Err("Dosya aktarılırken değişti.".into()),
@@ -577,8 +577,8 @@ impl Link {
         let file = match half.take() {
             Some((file, s, m)) if (s, m, from) == (size, mtime, sent_from) => file,
             _ if sent_from == 0 => {
-                let target = target.to_path_buf();
-                blocking(move || Incoming::create(&target)).await?
+                let (target, halves) = (target.to_path_buf(), self.0.halves.clone());
+                blocking(move || Incoming::create(&target, &halves)).await?
             }
             // Changed in the meantime. Two halves of different files must not
             // end up in one.

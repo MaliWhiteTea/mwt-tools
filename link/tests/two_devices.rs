@@ -2,7 +2,7 @@
 
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -15,6 +15,8 @@ struct TestHost {
     root: PathBuf,
     events: Arc<Mutex<Vec<Event>>>,
     metered: Arc<AtomicBool>,
+    /// Makes a device answer late, in seconds.
+    slow: Arc<AtomicU64>,
 }
 
 impl Host for TestHost {
@@ -25,6 +27,7 @@ impl Host for TestHost {
         self.metered.load(SeqCst)
     }
     fn places(&self) -> Vec<Place> {
+        std::thread::sleep(Duration::from_secs(self.slow.load(SeqCst)));
         vec![Place { name: "Ev".into(), path: slashed(&self.root).unwrap() }]
     }
     fn visible(&self, path: &Path) -> bool {
@@ -48,7 +51,7 @@ impl Device {
     async fn new(kind: Kind) -> Self {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir(dir.path().join("files")).unwrap();
-        let host = TestHost { root: dir.path().join("files"), events: Default::default(), metered: Default::default() };
+        let host = TestHost { root: dir.path().join("files"), events: Default::default(), metered: Default::default(), slow: Default::default() };
         let key = new_secret_key();
         let link = Self::link(kind, key, &dir, &host).await;
         Device { link, host, dir, key }
@@ -343,6 +346,20 @@ async fn a_computer_manages_the_phone_but_not_the_other_way() {
     let r = phone.link.send(pc.link.id(), 6, sources, vec![], Some(pc_root), KEEP).await.unwrap();
     assert!(matches!(r, Outcome::Done { copied: 0, .. }), "{r:?}");
     assert!(pc.host.root.join("önemli.txt").exists());
+}
+
+/// Deleting thousands of files takes a phone longer than any other answer.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_long_delete_is_not_an_error() {
+    let (pc, phone) = (Device::new(Kind::Pc).await, Device::new(Kind::Phone).await);
+    pair(&pc, &phone, &Finger::new()).await.unwrap();
+    phone.file("a.txt", b"a");
+    let root = slashed(&phone.host.root).unwrap();
+    let items = entries(&pc, &phone, &root).await;
+    phone.host.slow.store(35, SeqCst);
+    let r = pc.link.delete(phone.link.id(), 1, items, None, false).await;
+    assert_eq!(r, Ok(Outcome::Done { copied: 1, skipped: 0, errors: vec![] }));
+    assert!(!phone.host.root.join("a.txt").exists());
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -117,12 +117,16 @@ try {
       const options = { input, output, speed: 2, mute: false, duration: info.duration, hasAudio: info.hasAudio };
       await invoke("export_video", { options });
       const same = await invoke("export_video", { options: { ...options, output: input.toUpperCase() } }).catch(String);
-      return { preview, info, same, exported: await invoke("probe_video", { path: output }) };
+      const exported = await invoke("probe_video", { path: output });
+      const cut = output.replace("2x", "kesit");
+      await invoke("export_video", { options: { ...options, output: cut, speed: 1, start: 1, end: 2.5 } });
+      return { preview, info, same, exported, cut: await invoke("probe_video", { path: cut }) };
     },
     [input, output],
   );
   console.log(result);
   assert.ok(Math.abs(result.exported.duration - result.info.duration / 2) < 0.3);
+  assert.ok(Math.abs(result.cut.duration - 1.5) < 0.15, "only the chosen part is saved");
   assert.match(String(result.same), /aynı olamaz/, "the source file is never overwritten");
   assert.deepEqual(errors, []);
   console.log("UI test passed");

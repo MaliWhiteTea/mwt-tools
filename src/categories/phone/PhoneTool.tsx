@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
-import { BackIcon } from "../../components/Icons";
-import { platform, shownPath } from "../../platform";
+import { platform } from "../../platform";
 import {
   Device,
   Direction,
+  Entry,
   localList,
   localPlaces,
   OnConflict,
@@ -19,16 +19,12 @@ import {
   photoBytes,
   Place,
 } from "./api";
-import { ConflictDialog, DeleteDialog, NameDialog, WifiDialog } from "./Dialogs";
-import { FilePane } from "./FilePane";
-import { formatSize, photoType, stamp } from "./format";
+import { ConflictDialog, WifiDialog } from "./Dialogs";
 import { Copy, Job, setJob, useJob } from "./jobStore";
-import { PhotoPreview } from "./PhotoPreview";
-import { Pane, usePane } from "./usePane";
+import { Shown, TransferView } from "./TransferView";
+import { usePane } from "./usePane";
 import { useWifi, Wifi } from "./wifi";
 import "./phone.css";
-
-type Dialog = "delete" | "rename" | "mkdir" | null;
 
 const NO_PLACES: Place[] = [];
 
@@ -38,7 +34,6 @@ export function PhoneTool() {
   const [chosen, setChosen] = useState<string | null>(null);
   const [pcPlaces, setPcPlaces] = useState<Place[]>(NO_PLACES);
   const [storage, setStorage] = useState<{ serial: string; places: Place[] } | null>(null);
-  const [dialog, setDialog] = useState<Dialog>(null);
   const [wifiDevice, setWifiDevice] = useState<Device | null>(null);
   const wifi = useWifi();
   const job = useJob();
@@ -96,14 +91,6 @@ export function PhoneTool() {
   const phone = usePane(listPhone, ready ? storage.places : NO_PLACES);
   const running = job.kind === "running" || wifi.task != null;
 
-  // Show what changed once a copy or delete ends.
-  const ended = job.kind === "done" || job.kind === "error";
-  useEffect(() => {
-    if (!ended) return;
-    pc.refresh();
-    phone.refresh();
-  }, [ended]);
-
   async function copy(c: Copy, onConflict: OnConflict = "ask") {
     setJob({ kind: "running", label: c.direction === "toPhone" ? "Telefona kopyalanıyor" : "Bilgisayara kopyalanıyor", progress: null });
     try {
@@ -125,17 +112,14 @@ export function PhoneTool() {
     copy({ serial, direction, sources: from.selection.map((e) => e.path), dest: to.path });
   }
 
-  async function remove(folder: string | null) {
+  async function remove(entries: Entry[], backup: string | null) {
     if (!serial) return;
-    const paths = phone.selection.map((e) => e.path);
-    const backup = folder && shownPath(`${folder.replace(/[\\/]$/, "")}/telefon-yedek-${stamp()}`);
-    setDialog(null);
     setJob({ kind: "running", label: backup ? "Önce yedekleniyor" : "Siliniyor", progress: null });
     try {
-      await phoneDelete(serial, paths, backup);
+      await phoneDelete(serial, entries.map((e) => e.path), backup);
       setJob({
         kind: "done",
-        message: `${paths.length} öğe telefondan silindi.${backup ? ` Yedeği: ${backup}` : ""}`,
+        message: `${entries.length} öğe telefondan silindi.${backup ? ` Yedeği: ${backup}` : ""}`,
         errors: [],
       });
     } catch (e) {
@@ -155,81 +139,45 @@ export function PhoneTool() {
     if (await wifi.close(wifiDevice!.serial)) setWifiDevice(null);
   }
 
-  const home = pcPlaces[0]?.path ?? "";
-  const one = phone.selection.length === 1 ? phone.selection[0] : null;
-
   return (
-    <div className="phone-tool">
-      <div className="panes">
-        <FilePane title="Bilgisayar" pane={pc} locked={running} footer={<Preview pane={pc} serial={null} />} />
-
-        <div className="copy-buttons">
+    <TransferView
+      title={serial ? device!.model : "Telefon"}
+      pc={pc}
+      phone={phone}
+      running={running}
+      job={shown(job)}
+      onCloseJob={() => setJob({ kind: "idle" })}
+      loadPhoto={(e) => photoBytes(serial, e)}
+      onCopy={startCopy}
+      onRename={(path, name) => phoneRename(serial!, path, name)}
+      onMkdir={(parent, name) => phoneMkdir(serial!, parent, name)}
+      onDelete={remove}
+      empty={serial && ready ? undefined : <NoPhone status={status} device={device} error={statusError} wifi={wifi} />}
+      tools={
+        <>
+          {devices.length > 1 && (
+            <select aria-label="Telefon seç" value={device?.serial} disabled={running} onChange={(e) => setChosen(e.target.value)}>
+              {devices.map((d) => (
+                <option key={d.serial} value={d.serial}>
+                  {d.wireless ? "Kablosuz" : "Kablo"} · {d.model}
+                </option>
+              ))}
+            </select>
+          )}
           <button
-            className="primary"
-            disabled={running || !pc.selection.length || !phone.path || !!phone.error}
-            onClick={() => startCopy("toPhone")}
-            title="Seçilenleri telefona kopyala"
+            disabled={running}
+            title={device?.wireless ? "Kablosuz bağlı" : "Kablosuz bağlan"}
+            onClick={() => {
+              wifi.clearError();
+              setWifiDevice(device!);
+            }}
           >
-            <span className="flip"><BackIcon /></span>
-            Telefona
+            {device?.wireless && <span className="wifi-on" />}
+            Kablosuz
           </button>
-          <button
-            className="primary"
-            disabled={running || !phone.selection.length || !pc.path || !!pc.error}
-            onClick={() => startCopy("toPc")}
-            title="Seçilenleri bilgisayara kopyala"
-          >
-            <BackIcon />
-            Bilgisayara
-          </button>
-        </div>
-
-        <FilePane
-          title={serial ? device!.model : "Telefon"}
-          pane={phone}
-          locked={running}
-          footer={<Preview pane={phone} serial={serial} />}
-          empty={
-            serial && ready ? undefined : <NoPhone status={status} device={device} error={statusError} wifi={wifi} />
-          }
-          tools={
-            <>
-              {devices.length > 1 && (
-                <select aria-label="Telefon seç" value={device?.serial} disabled={running} onChange={(e) => setChosen(e.target.value)}>
-                  {devices.map((d) => (
-                    <option key={d.serial} value={d.serial}>
-                      {d.wireless ? "Kablosuz" : "Kablo"} · {d.model}
-                    </option>
-                  ))}
-                </select>
-              )}
-              <button
-                disabled={running}
-                title={device?.wireless ? "Kablosuz bağlı" : "Kablosuz bağlan"}
-                onClick={() => {
-                  wifi.clearError();
-                  setWifiDevice(device!);
-                }}
-              >
-                {device?.wireless && <span className="wifi-on" />}
-                Kablosuz
-              </button>
-              <button disabled={running || !phone.path || !!phone.error} onClick={() => setDialog("mkdir")}>
-                Yeni klasör
-              </button>
-              <button disabled={running || !one} onClick={() => setDialog("rename")}>
-                Adlandır
-              </button>
-              <button className="danger" disabled={running || !phone.selection.length} onClick={() => setDialog("delete")}>
-                Sil
-              </button>
-            </>
-          }
-        />
-      </div>
-
-      <JobBar job={job} onClose={() => setJob({ kind: "idle" })} />
-
+        </>
+      }
+    >
       {job.kind === "conflict" && (
         <ConflictDialog
           names={job.names}
@@ -247,94 +195,20 @@ export function PhoneTool() {
           onClose={() => setWifiDevice(null)}
         />
       )}
-      {dialog === "delete" && serial && phone.selection.length > 0 && (
-        <DeleteDialog
-          entries={phone.selection}
-          defaultFolder={shownPath(`${home}/Telefon Yedekleri`)}
-          onDelete={remove}
-          onClose={() => setDialog(null)}
-        />
-      )}
-      {dialog === "rename" && serial && one && (
-        <NameDialog
-          title="Yeniden adlandır"
-          initial={one.name}
-          action="Kaydet"
-          onSubmit={async (name) => {
-            await phoneRename(serial, one.path, name);
-            phone.refresh();
-          }}
-          onClose={() => setDialog(null)}
-        />
-      )}
-      {dialog === "mkdir" && serial && phone.path && (
-        <NameDialog
-          title="Yeni klasör"
-          initial="Yeni klasör"
-          action="Oluştur"
-          onSubmit={async (name) => {
-            await phoneMkdir(serial, phone.path!, name);
-            phone.refresh();
-          }}
-          onClose={() => setDialog(null)}
-        />
-      )}
-    </div>
+    </TransferView>
   );
 }
 
-function Preview({ pane, serial }: { pane: Pane; serial: string | null }) {
-  const [entry, ...more] = pane.selection;
-  if (!entry || more.length || entry.isDir || !photoType(entry.name)) return null;
-  return <PhotoPreview key={`${serial}:${entry.path}`} entry={entry} load={(e) => photoBytes(serial, e)} />;
-}
-
-function JobBar({ job, onClose }: { job: Job; onClose: () => void }) {
-  if (job.kind === "idle" || job.kind === "conflict") return null;
-  if (job.kind === "running") {
-    const p = job.progress;
-    const ratio = p?.phase === "copy" && p.totalBytes > 0 ? Math.min(1, p.doneBytes / p.totalBytes) : null;
-    const label = p?.phase === "scan" ? "Dosyalar taranıyor" : p?.phase === "delete" ? "Siliniyor" : job.label;
-    return (
-      <div className="panel job-bar" role="status">
-        <div className="progress">
-          <div
-            className={`bar ${ratio == null ? "indeterminate" : ""}`}
-            style={ratio != null ? { width: `${ratio * 100}%` } : undefined}
-          />
-        </div>
-        <div className="job-line">
-          <span>
-            {label}
-            {ratio != null ? ` %${Math.floor(ratio * 100)}` : "…"}
-          </span>
-          {ratio != null && p && (
-            <span className="muted job-file">
-              {p.doneFiles + 1}/{p.totalFiles} · {formatSize(p.doneBytes)} / {formatSize(p.totalBytes)} · {p.file}
-            </span>
-          )}
-          <span className="spacer" />
-          {p?.phase !== "delete" && <button onClick={() => phoneCancel()}>İptal</button>}
-        </div>
-      </div>
-    );
-  }
-  const errors = job.kind === "done" ? job.errors : [];
-  return (
-    <div className="panel job-bar" role="status">
-      <div className="job-line">
-        <span className={job.kind === "error" ? "error" : "success"}>{job.message}</span>
-        <span className="spacer" />
-        <button onClick={onClose}>Kapat</button>
-      </div>
-      {errors.length > 0 && (
-        <div className="job-errors error">
-          {errors.length} dosya kopyalanamadı:{"\n"}
-          {errors.slice(0, 50).join("\n")}
-        </div>
-      )}
-    </div>
-  );
+function shown(job: Job): Shown {
+  if (job.kind === "conflict") return { kind: "idle" };
+  if (job.kind !== "running") return job;
+  const p = job.progress;
+  return {
+    kind: "running",
+    label: p?.phase === "scan" ? "Dosyalar taranıyor" : p?.phase === "delete" ? "Siliniyor" : job.label,
+    progress: p?.phase === "copy" ? p : null,
+    onCancel: p?.phase === "delete" ? undefined : () => phoneCancel(),
+  };
 }
 
 function NoPhone({ status, device, error, wifi }: {

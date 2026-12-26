@@ -20,7 +20,6 @@ use crate::updates;
 
 /// Started at login with this argument, the app only shows its tray icon.
 pub const HIDDEN: &str = "--hidden";
-const PREVIEW_LIMIT: u64 = 40 * 1024 * 1024;
 
 #[derive(Default)]
 pub struct DevicesState {
@@ -52,7 +51,7 @@ impl Host for Desktop {
     }
 
     fn places(&self) -> Vec<Place> {
-        phone::find_local_places(&self.0).into_iter().map(|p| Place { name: p.name, path: p.path }).collect()
+        phone::find_local_places(&self.0)
     }
 
     /// The user wants to reach the whole computer. The phone has to show a
@@ -346,7 +345,7 @@ pub async fn devices_list(app: AppHandle, id: String, path: String) -> Result<Ve
 
 #[tauri::command]
 pub async fn devices_photo(app: AppHandle, id: String, path: String) -> Result<tauri::ipc::Response, String> {
-    let bytes = link(&app).await?.read(parse(&id)?, &path, PREVIEW_LIMIT).await?;
+    let bytes = link(&app).await?.read(parse(&id)?, &path, phone::PREVIEW_LIMIT).await?;
     Ok(tauri::ipc::Response::new(bytes))
 }
 

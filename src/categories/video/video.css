@@ -36,6 +36,49 @@
 .player video { width: 100%; height: 100%; object-fit: contain; }
 .preview-error { padding: var(--space-5); text-align: center; color: #e8eaef; }
 
+.trim { display: flex; flex-direction: column; gap: var(--space-2); }
+.trim-track { position: relative; height: 24px; }
+.trim-line, .trim-part { position: absolute; top: 9px; height: 6px; border-radius: 999px; }
+.trim-line { left: 0; right: 0; background: var(--surface-2); border: 1px solid var(--border); }
+.trim-part { background: var(--accent); }
+/* Two sliders on top of each other: only their handles can be grabbed. */
+.trim-track input {
+  position: absolute;
+  inset: 0;
+  height: 100%;
+  margin: 0;
+  background: none;
+  appearance: none;
+  -webkit-appearance: none;
+  pointer-events: none;
+}
+.trim-track input::-webkit-slider-runnable-track { background: none; }
+.trim-track input::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 16px;
+  height: 24px;
+  border: 2px solid var(--surface);
+  border-radius: var(--radius-sm);
+  background: var(--accent);
+  cursor: ew-resize;
+  pointer-events: auto;
+}
+.trim-row, .trim-side { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.trim-row { justify-content: space-between; font-size: 14px; }
+.trim-row button { padding: 2px var(--space-3); }
+.time-input {
+  width: 100px;
+  font: inherit;
+  font-family: var(--font-mono);
+  color: var(--accent);
+  text-align: center;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 2px var(--space-2);
+  user-select: text;
+}
+
 .meta { display: flex; flex-wrap: wrap; gap: var(--space-4); font-size: 14px; }
 
 .controls { display: flex; flex-direction: column; gap: var(--space-5); }

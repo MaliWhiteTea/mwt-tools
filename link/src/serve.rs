@@ -81,7 +81,7 @@ impl Link {
         };
         // The pairing may have ended while this connection was open.
         let Some(peer) = self.0.store.peer(id) else { return };
-        let _active = matches!(request, Request::Read { .. } | Request::Put { .. } | Request::Resume { .. }).then(|| Active::new(&self.0));
+        let _active = matches!(request, Request::Read { .. } | Request::Put { .. } | Request::Resume { .. } | Request::Delete { .. }).then(|| Active::new(&self.0));
         let unpair = matches!(request, Request::Unpair);
         let result = self.reply(&peer, request, &mut send, &mut recv).await;
         let done = match result {
@@ -205,7 +205,8 @@ impl Link {
                     blocking(move || std::fs::create_dir_all(&target).map_err(|e| format!("Klasör oluşturulamadı: {e}"))).await?;
                     return Ok(Some(Reply::Done));
                 }
-                let file = blocking(move || Incoming::create(&target)).await?;
+                let halves = self.0.halves.clone();
+                let file = blocking(move || Incoming::create(&target, &halves)).await?;
                 let turn = token.map(|t| self.first_turn((peer.id, t)));
                 self.take_in(peer, recv, file, Wanted { name, size, mtime, replace, chosen }, turn).await?
             }
@@ -298,7 +299,7 @@ impl Link {
         let result = match pour(recv, file, |_| Ok(()), next).await {
             Ok((file, End::Complete)) => {
                 let Wanted { size, mtime, replace, .. } = wanted;
-                blocking(move || file.finish(size, mtime, replace)).await
+                blocking(move || file.finish(size, mtime, replace, true)).await
             }
             Ok((file, End::Moved | End::Lost(_))) if turn.is_some() => {
                 self.keep(turn.unwrap(), Arriving::Half(file, wanted));

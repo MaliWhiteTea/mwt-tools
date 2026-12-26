@@ -1,4 +1,3 @@
-import { convertFileSrc } from "@tauri-apps/api/core";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { useEffect, useRef, useState } from "react";
 import { MuteIcon, VolumeIcon } from "../../components/Icons";
@@ -14,11 +13,13 @@ import {
   onExportProgress,
   PREVIEW_MAX,
   PREVIEW_MIN,
+  previewUrl,
   SLIDER_MAX,
   SLIDER_MIN,
   probeVideo,
   VideoInfo,
 } from "./api";
+import { Part, Trim, WHOLE } from "./Trim";
 import "./video.css";
 
 const VIDEO_EXTENSIONS = ["mp4", "mkv", "mov", "webm", "avi", "m4v", "flv", "wmv", "mpg", "mpeg"];
@@ -57,14 +58,18 @@ type ExportState =
 export function VideoTool() {
   const [ffmpeg, setFfmpeg] = useState<FfmpegStatus | null>(null);
   const [path, setPath] = useState<string | null>(null);
+  const [src, setSrc] = useState<string | undefined>();
   const [info, setInfo] = useState<VideoInfo | null>(null);
   const [probeError, setProbeError] = useState<string | null>(null);
   const [previewError, setPreviewError] = useState(false);
   const [speed, setSpeed] = useState(1);
   const [muted, setMuted] = useState(false);
+  const [part, setPart] = useState<Part>(WHOLE);
   const [exp, setExp] = useState<ExportState>({ kind: "idle" });
   const [speedText, setSpeedText] = useState("1");
   const videoRef = useRef<HTMLVideoElement>(null);
+  /** Where the preview should jump once the jump before it is done. */
+  const nextSeek = useRef<number | null>(null);
 
   function applySpeed(s: number) {
     const v = Math.min(MAX_SPEED, Math.max(MIN_SPEED, Number(s.toFixed(2))));
@@ -88,11 +93,47 @@ export function VideoTool() {
     if (!v) return;
     v.playbackRate = previewRate(speed);
     v.preservesPitch = true;
-  }, [speed, path]);
+  }, [speed, src]);
 
   useEffect(() => {
     if (videoRef.current) videoRef.current.muted = muted;
-  }, [muted, path]);
+  }, [muted, src]);
+
+  // Playing shows only the chosen part, just like the saved file.
+  useEffect(() => {
+    const v = videoRef.current;
+    if (!v) return;
+    const { start, end } = part;
+    let frame = 0;
+    const watch = () => {
+      if (end != null && !v.seeking && v.currentTime >= end) {
+        v.pause();
+        v.currentTime = end;
+      } else if (!v.paused) {
+        frame = requestAnimationFrame(watch);
+      }
+    };
+    const onPlay = () => {
+      if (v.currentTime < start - 0.05 || (end != null && v.currentTime >= end - 0.05)) v.currentTime = start;
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(watch);
+    };
+    v.addEventListener("play", onPlay);
+    if (!v.paused) onPlay();
+    return () => {
+      v.removeEventListener("play", onPlay);
+      cancelAnimationFrame(frame);
+    };
+  }, [part, src, previewError]);
+
+  function seek(sec: number) {
+    const v = videoRef.current;
+    if (!v) return;
+    v.pause();
+    // Dragging asks for more jumps than the player can make, so keep only the last.
+    if (v.seeking) nextSeek.current = sec;
+    else v.currentTime = sec;
+  }
 
   async function pickVideo() {
     const selected = await open({
@@ -101,10 +142,14 @@ export function VideoTool() {
       filters: [{ name: "Video", extensions: VIDEO_EXTENSIONS }],
     });
     if (typeof selected !== "string") return;
+    const url = await previewUrl(selected).catch(() => null);
     setPath(selected);
+    setSrc(url ?? undefined);
     setInfo(null);
+    setPart(WHOLE);
+    nextSeek.current = null;
     setProbeError(null);
-    setPreviewError(false);
+    setPreviewError(url == null);
     setExp({ kind: "idle" });
     try {
       setInfo(await probeVideo(selected));
@@ -113,10 +158,12 @@ export function VideoTool() {
     }
   }
 
+  const trimmed = part.start > 0 || part.end != null;
+
   async function runExport() {
     if (!path) return;
     const { dir, stem } = splitPath(path);
-    const suffix = `${speed !== 1 ? `_${formatSpeed(speed)}` : ""}${muted ? "_sessiz" : ""}` || "_kopya";
+    const suffix = `${trimmed ? "_kesit" : ""}${speed !== 1 ? `_${formatSpeed(speed)}` : ""}${muted ? "_sessiz" : ""}` || "_kopya";
     const output = await save({
       defaultPath: `${dir}${stem}${suffix}.mp4`,
       filters: [{ name: "MP4 video", extensions: ["mp4"] }],
@@ -132,6 +179,8 @@ export function VideoTool() {
         mute: muted,
         duration: info?.duration ?? null,
         hasAudio: info?.hasAudio ?? true,
+        start: part.start || null,
+        end: part.end,
       });
       setExp({ kind: "done", output: out });
     } catch (e) {
@@ -141,7 +190,7 @@ export function VideoTool() {
 
   const running = exp.kind === "running";
   const ratio = running ? exp.progress?.ratio ?? null : null;
-  const newDuration = info?.duration != null ? info.duration / speed : null;
+  const newDuration = info?.duration != null ? ((part.end ?? info.duration) - part.start) / speed : null;
   const noAudio = info != null && !info.hasAudio;
 
   return (
@@ -195,9 +244,9 @@ export function VideoTool() {
                 </div>
               ) : (
                 <video
-                  key={path}
+                  key={src}
                   ref={videoRef}
-                  src={convertFileSrc(path)}
+                  src={src}
                   controls
                   onLoadedMetadata={(e) => {
                     e.currentTarget.playbackRate = previewRate(speed);
@@ -209,11 +258,27 @@ export function VideoTool() {
                     const r = e.currentTarget.playbackRate;
                     if (r !== previewRate(speed)) applySpeed(r);
                   }}
+                  onSeeked={(e) => {
+                    if (nextSeek.current != null) e.currentTarget.currentTime = nextSeek.current;
+                    nextSeek.current = null;
+                  }}
                   onVolumeChange={(e) => setMuted(e.currentTarget.muted)}
                   onError={() => setPreviewError(true)}
                 />
               )}
             </div>
+            {!!info?.duration && (
+              <Trim
+                duration={info.duration}
+                part={part}
+                disabled={running}
+                position={previewError ? null : () => videoRef.current?.currentTime ?? 0}
+                onChange={(p, shown) => {
+                  setPart(p);
+                  seek(shown);
+                }}
+              />
+            )}
             <div className="meta muted">
               {probeError ? (
                 <span className="error">Video okunamadı: {probeError}</span>

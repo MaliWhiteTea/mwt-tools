@@ -34,21 +34,25 @@ pub fn run() {
         }))
         .plugin(tauri_plugin_autostart::init(Default::default(), Some(vec![devices::HIDDEN])))
         .plugin(tauri_plugin_notification::init())
-        .manage(phone::PhoneState::default())
         .manage(devices::DevicesState::default())
         .manage(updates::UpdateState::default())
         .setup(|app| {
+            phone::setup(app.handle())?;
             devices::setup(app.handle());
             updates::setup(app.handle());
             Ok(())
         })
         .on_window_event(devices::on_window_event);
+    #[cfg(target_os = "linux")]
+    let builder = builder.manage(modules::preview::PreviewState::default());
     builder
         .invoke_handler(tauri::generate_handler![
             ffmpeg::ffmpeg_status,
             video::probe_video,
             video::export_video,
             video::cancel_export,
+            #[cfg(target_os = "linux")]
+            modules::preview::preview_url,
             #[cfg(any(target_os = "linux", windows))]
             phone::phone_status,
             #[cfg(any(target_os = "linux", windows))]

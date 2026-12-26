@@ -246,14 +246,9 @@ impl Sync {
         self.write(&msg)
     }
 
-    /// Copy a phone file into `out`. `on_bytes` gets each block's size and can
-    /// stop the copy by returning an error.
-    pub fn recv(
-        &mut self,
-        path: &str,
-        out: &mut dyn Write,
-        on_bytes: &mut dyn FnMut(u64) -> Result<(), String>,
-    ) -> Result<(), String> {
+    /// Read a phone file. `on_bytes` gets each block and can stop by returning
+    /// an error.
+    pub fn recv(&mut self, path: &str, on_bytes: &mut dyn FnMut(&[u8]) -> Result<(), String>) -> Result<(), String> {
         self.request(b"RECV", path)?;
         let mut buf = vec![0; CHUNK];
         loop {
@@ -261,8 +256,7 @@ impl Sync {
             match &id {
                 b"DATA" if len <= CHUNK => {
                     self.read(&mut buf[..len])?;
-                    out.write_all(&buf[..len]).map_err(|e| format!("Bilgisayara yazılamadı: {e}"))?;
-                    on_bytes(len as u64)?;
+                    on_bytes(&buf[..len])?;
                 }
                 b"DONE" => return Ok(()),
                 b"FAIL" => return Err(self.fail_message(len)),

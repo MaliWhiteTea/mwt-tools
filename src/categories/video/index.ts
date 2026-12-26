@@ -6,7 +6,7 @@ import { VideoTool } from "./VideoTool";
 export const videoCategory: Category = {
   id: "video",
   title: "Video",
-  description: "Hızlandır, yavaşlat, sesini kapat ve yeni dosya olarak kaydet.",
+  description: "Kırp, hızlandır, yavaşlat, sesini kapat ve yeni dosya olarak kaydet.",
   icon: createElement(VideoIcon),
   component: VideoTool,
 };
